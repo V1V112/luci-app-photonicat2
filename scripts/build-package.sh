@@ -16,11 +16,15 @@ mkdir -p "$output"
 cd "$scratch"
 mirror="https://downloads.immortalwrt.org/$directory/targets/rockchip/armv8"
 curl -fSL --retry 4 --retry-all-errors "$mirror/sha256sums" -o sha256sums
-read -r checksum sdk < <(awk '
-  $2 ~ /^\*?immortalwrt-sdk-[^\/[:space:]]+-rockchip-armv8_[^\/[:space:]]+\.Linux-x86_64\.tar\.zst$/ {
+if ! read -r checksum sdk < <(awk '
+  $2 ~ /^\*?immortalwrt-sdk(-[^\/[:space:]]+)?-rockchip-armv8_[^\/[:space:]]+\.Linux-x86_64\.tar\.zst$/ {
     sub(/^\*/, "", $2)
     print $1, $2
-  }' sha256sums)
+    exit
+  }' sha256sums); then
+  printf 'No rockchip/armv8 SDK was found in %s/sha256sums.\n' "$mirror" >&2
+  exit 1
+fi
 curl -fSL --retry 4 --retry-all-errors "$mirror/$sdk" -o "$sdk"
 printf '%s  %s\n' "$checksum" "$sdk" | sha256sum -c -
 mkdir sdk

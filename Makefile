@@ -21,7 +21,10 @@ endif
 
 define Package/$(PKG_NAME)/preinst
 #!/bin/sh
-[ -z "$${IPKG_INSTROOT}" ] || exit 0
+case "$${IPKG_INSTROOT}" in
+  ""|/) ;;
+  *) exit 0 ;;
+esac
 [ -r /tmp/sysinfo/board_name ] && [ "$$(cat /tmp/sysinfo/board_name)" = 'ariaboard,photonicat2' ] && exit 0
 echo 'luci-app-photonicat2 requires Ariaboard Photonicat 2.' >&2
 exit 1
