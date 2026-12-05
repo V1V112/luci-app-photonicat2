@@ -103,12 +103,12 @@ end
 local displayURLs = {
 	brightness = '/api/v1/go_get_max_backlight',
 	nextPage = '/api/v1/go_changePage',
-	preview = '/api/v1/go_frame.png'
+	preview = '/api/v1/go_frame.png?fresh=1'
 }
 
 local function readDisplay(operation, limit)
 	local pipe = io.popen("/usr/bin/curl -fsS --noproxy '*' --max-time 2 --max-filesize " ..
-		limit .. " http://127.0.0.1:8081" .. displayURLs[operation] .. ' 2>/dev/null', 'r')
+		limit .. " 'http://127.0.0.1:8081" .. displayURLs[operation] .. "' 2>/dev/null", 'r')
 	if not pipe then return nil end
 	local data = pipe:read(limit + 1)
 	pipe:close()
