@@ -66,7 +66,7 @@ fi
 
 make -j"$(nproc)" package/luci-app-photonicat2/compile "${build_args[@]}" V=s
 for name in "${suite[@]}"; do
-  mapfile -t packages < <(find bin/packages/aarch64_generic -type f -name "$name[-_]*.$format")
+  mapfile -t packages < <(find bin -type f -name "$name[-_]*.$format")
   if [[ ${#packages[@]} -ne 1 ]]; then
     printf 'Expected one aarch64_generic .%s for %s.\n' "$format" "$name" >&2
     exit 1

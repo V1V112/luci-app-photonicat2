@@ -51,7 +51,7 @@ func refreshManagedDimmer(now time.Time) {
 	lastActivityMu.Lock()
 	defer lastActivityMu.Unlock()
 	if power != dimmerPowerUnknown && power != managedDimmerPower {
-		if managedDimmerPower != dimmerPowerUnknown {
+		if managedDimmerPower != dimmerPowerUnknown && now.After(lastActivity) {
 			lastActivity = now
 		}
 		managedDimmerPower = power
