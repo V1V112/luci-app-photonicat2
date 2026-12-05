@@ -34,4 +34,4 @@ apk add --allow-untrusted ./pcat-manager-*.apk ./pcat2-display-mini-*.apk ./luci
 
 将 `pcat-manager/`、`pcat2-display-mini/`、`luci-app-photonicat2/` 作为三个包目录加入 OpenWrt/ImmortalWrt 构建树。三个包共用仓库提交，在固件中只为光影猫二代提供。
 
-GitHub Actions 使用 ImmortalWrt rockchip/armv8 SDK 构建 opkg 和 apk 包。手动运行生成测试产物，推送版本标签发布三个包的两种格式及 SHA-256 校验文件。
+GitHub Actions 使用 ImmortalWrt rockchip/armv8 SDK 构建 opkg 和 apk 包。手动运行可生成测试产物。推送版本标签，或手动填写与套件版本一致的发布标签，可在构建通过后发布三个包的两种格式及 SHA-256 校验文件。

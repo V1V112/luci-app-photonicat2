@@ -4,6 +4,11 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Version tag to publish after all packages pass (leave empty for a test build)"
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -75,7 +80,7 @@ jobs:
 
   release:
     name: Publish package files
-    if: github.ref_type == 'tag'
+    if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
     needs: build
     runs-on: ubuntu-24.04
     permissions:
@@ -89,9 +94,20 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.release_tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          BUILT_COMMIT: ${{ github.sha }}
           REPO: ${{ github.repository }}
         working-directory: packages
         run: |
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version="${TAG#v}"
+          compgen -G "./luci-app-photonicat2_${version}-r*_aarch64_generic.ipk" >/dev/null
+          compgen -G "./luci-app-photonicat2-${version}-r*.apk" >/dev/null
           sha256sum ./*.ipk ./*.apk > SHA256SUMS
-          gh release create "$TAG" --repo "$REPO" --verify-tag --generate-notes ./*.ipk ./*.apk SHA256SUMS
+          if [[ $REF_TYPE == tag ]]; then
+            ref=(--verify-tag)
+          else
+            ref=(--target "$BUILT_COMMIT")
+          fi
+          gh release create "$TAG" --repo "$REPO" "${ref[@]}" --generate-notes ./*.ipk ./*.apk SHA256SUMS
