@@ -1,0 +1,8 @@
+{
+	"admin/system/photonicat2": {
+		"title": "光影猫二代",
+		"order": 65,
+		"action": { "type": "view", "path": "photonicat2" },
+		"depends": { "acl": [ "luci-app-photonicat2" ] }
+	}
+}

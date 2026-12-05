@@ -1,0 +1,250 @@
+#!/usr/bin/lua
+
+if arg[1] == 'list' then
+	print([[{"status":{},"service":{"name":"","action":""},"charge_limit":{"limit":0},"display_settings":{"brightness":"","sms":"","batterySeconds":"","dcSeconds":""},"next_page":{}}]])
+	return
+end
+
+local json = require 'luci.jsonc'
+local nixio = require 'nixio'
+local ubus = require 'ubus'
+local uci = require 'uci'
+
+local services = { manager = 'pcat-manager', display = 'pcat2-display-mini' }
+local enabledValues = { ['1'] = true, ['true'] = true, yes = true, on = true, enabled = true }
+local backlightPath = '/sys/class/backlight/backlight/'
+
+local function failure(message, detail)
+	if detail then
+		nixio.openlog('luci-photonicat2')
+		nixio.syslog('err', message .. ': ' .. detail)
+	end
+	return { ok = false, error = message }
+end
+
+local function runService(name, action)
+	-- Both values come from fixed service and action lists below.
+	local result = os.execute('/etc/init.d/' .. name .. ' ' .. action .. ' >/dev/null 2>&1')
+	return result == 0 or result == true
+end
+
+local function running(conn, name)
+	if not conn then return nil end
+	local service = conn:call('service', 'list', { name = name })
+	if type(service) ~= 'table' then return nil end
+	local instances = service[name] and service[name].instances or {}
+	for _, instance in pairs(instances) do
+		if instance.running == true then return true end
+	end
+	return false
+end
+
+local function milliseconds()
+	local seconds, microseconds = nixio.gettimeofday()
+	return seconds * 1000 + math.floor(microseconds / 1000)
+end
+
+local function pmu(command, value)
+	local socket = nixio.socket('unix', 'stream')
+	if not socket then return nil end
+	local function exchange()
+		if not socket:setopt('socket', 'sndtimeo', 2) or not socket:setopt('socket', 'rcvtimeo', 2) then return nil end
+		if not socket:connect('/tmp/pcat-manager.sock') then return nil end
+		local wire = json.stringify({ command = command, value = value }) .. '\0'
+		if socket:send(wire) ~= #wire then return nil end
+		local pending = ''
+		local deadline = milliseconds() + 2000
+		local poll = {{ fd = socket, events = nixio.poll_flags('in') }}
+		for _ = 1, 8 do
+			local remaining = deadline - milliseconds()
+			if remaining <= 0 or not nixio.poll(poll, math.min(remaining, 2000)) then return nil end
+			local part = socket:recv(4096)
+			if not part or part == '' then return nil end
+			pending = pending .. part
+			local finish = pending:find('\0', 1, true)
+			while finish do
+				local reply = json.parse(pending:sub(1, finish - 1))
+				if type(reply) == 'table' and reply.command == command then
+					if reply.code == 0 then return reply end
+					return nil
+				end
+				pending = pending:sub(finish + 1)
+				finish = pending:find('\0', 1, true)
+			end
+			if #pending > 8192 then return nil end
+		end
+	end
+	local result = exchange()
+	socket:close()
+	return result
+end
+
+local displayURLs = {
+	brightness = '/api/v1/go_get_max_backlight',
+	nextPage = '/api/v1/go_changePage'
+}
+
+local function displayCall(operation)
+	local pipe = io.popen("/usr/bin/curl -fsS --noproxy '*' --max-time 2 http://127.0.0.1:8081" .. displayURLs[operation] .. ' 2>/dev/null', 'r')
+	if not pipe then return nil end
+	local data = pipe:read(4096)
+	pipe:close()
+	local reply = data and json.parse(data)
+	if type(reply) == 'table' then return reply end
+end
+
+local function readBacklight(attribute)
+	local file = io.open(backlightPath .. attribute, 'r')
+	if not file then return nil end
+	local raw = file:read('*l')
+	file:close()
+	if raw and raw:match('^%d+$') then return tonumber(raw) end
+end
+
+local function status(_, cursor, conn)
+	local manager = { enabled = enabledValues[cursor:get(services.manager, 'main', 'enabled')] == true, running = running(conn, services.manager) }
+	local display = {
+		enabled = enabledValues[cursor:get(services.display, 'main', 'enabled')] == true,
+		running = running(conn, services.display),
+		brightness = cursor:get(services.display, 'main', 'max_brightness') or '',
+		sms = cursor:get(services.display, 'main', 'show_sms') or '',
+		batterySeconds = cursor:get(services.display, 'main', 'dimmer_time_on_battery') or '',
+		dcSeconds = cursor:get(services.display, 'main', 'dimmer_time_on_dc') or '',
+		backlight = readBacklight('brightness'),
+		backlightMax = readBacklight('max_brightness')
+	}
+	local power = {}
+	if manager.running then
+		local report = pmu('pmu-status')
+		if report and type(report['battery-voltage']) == 'number' and report['battery-voltage'] > 0 then
+			-- pcat-manager reports the charge in hundredths of a percent.
+			local charge = report['charge-percentage']
+			if type(charge) == 'number' and charge >= 0 and charge <= 10000 then
+				power.battery = charge / 100
+			end
+			power.batteryMv = report['battery-voltage']
+			power.chargerMv = report['charger-voltage']
+			power.temperature = report['board-temperature']
+			power.onBattery = report['on-battery'] == 1
+		end
+		local limit = pmu('charge-threshold-get')
+		if limit and type(limit.value) == 'number' and limit.value >= 50 and limit.value <= 100 then
+			power.limit = limit.value
+		end
+	end
+	if display.running then
+		local brightness = displayCall('brightness')
+		if brightness and brightness.status == 'ok' and type(brightness.max_brightness) == 'number' then
+			display.effectiveBrightness = brightness.max_brightness
+		end
+	end
+	return { ok = true, manager = manager, display = display, power = power }
+end
+
+local function controlService(data, cursor)
+	local name = services[data.name]
+	local action = data.action
+	if not name then return failure('invalid_service') end
+	if action ~= 'enable' and action ~= 'disable' and action ~= 'stop' and action ~= 'restart' then
+		return failure('invalid_action')
+	end
+	if action == 'enable' or action == 'disable' then
+		local enable = action == 'enable'
+		if not cursor:set(name, 'main', 'enabled', enable and '1' or '0') or not cursor:commit(name) then
+			return failure('config_failed', name .. ' enabled')
+		end
+		local bootUpdated = runService(name, action)
+		local runtimeUpdated = runService(name, enable and 'start' or 'stop')
+		return bootUpdated and runtimeUpdated and { ok = true } or failure('service_failed', name .. ' ' .. action)
+	elseif action == 'restart' and not enabledValues[cursor:get(name, 'main', 'enabled')] then
+		return failure('service_disabled')
+	end
+	return runService(name, action) and { ok = true } or failure('service_failed', name .. ' ' .. action)
+end
+
+local function setChargeLimit(data)
+	local limit = data.limit
+	if type(limit) ~= 'number' or limit < 50 or limit > 100 or limit ~= math.floor(limit) then
+		return failure('invalid_limit')
+	end
+	return pmu('charge-threshold-set', limit) and { ok = true } or failure('pmu_unavailable')
+end
+
+local function validDimmerTime(value)
+	if value == nil or value == '' then return true end
+	if type(value) ~= 'string' or not value:match('^%d+$') then return false end
+	local seconds = tonumber(value)
+	return seconds >= 1 and seconds <= 2147483647
+end
+
+local function setDisplaySettings(data, cursor, conn)
+	local brightness, sms = data.brightness, data.sms
+	if type(brightness) ~= 'string' or (brightness ~= '' and
+		(not brightness:match('^%d%d?%d?$') or tonumber(brightness) > 100)) then
+		return failure('invalid_brightness')
+	end
+	if sms ~= '' and sms ~= '1' and sms ~= '0' then return failure('invalid_sms') end
+	if not validDimmerTime(data.batterySeconds) or not validDimmerTime(data.dcSeconds) then
+		return failure('invalid_dimmer_time')
+	end
+
+	local name = services.display
+	local function saveOption(option, value)
+		if value == nil then return true end
+		if value ~= '' then return cursor:set(name, 'main', option, value) end
+		return not cursor:get(name, 'main', option) or cursor:delete(name, 'main', option)
+	end
+	if not saveOption('max_brightness', brightness) or not saveOption('show_sms', sms) or
+		not saveOption('dimmer_time_on_battery', data.batterySeconds) or
+		not saveOption('dimmer_time_on_dc', data.dcSeconds) or not cursor:commit(name) then
+		return failure('config_failed', name .. ' display settings')
+	end
+	local isRunning = running(conn, name)
+	if isRunning == nil then return failure('apply_unknown') end
+	if isRunning and not runService(name, 'restart') then return failure('restart_failed', name) end
+	return { ok = true }
+end
+
+local function nextPage()
+	local response = displayCall('nextPage')
+	return response and response.status == 'page change triggered' and { ok = true } or failure('display_unavailable')
+end
+
+local methods = {
+	status = status,
+	service = controlService,
+	charge_limit = setChargeLimit,
+	display_settings = setDisplaySettings,
+	next_page = nextPage
+}
+
+local function dispatch()
+	local method = arg[2]
+	if arg[1] ~= 'call' or not methods[method] then return failure('invalid_action') end
+	local board = io.open('/tmp/sysinfo/board_name', 'r')
+	local boardName = board and board:read('*l')
+	if board then board:close() end
+	if boardName ~= 'ariaboard,photonicat2' then return failure('unsupported_board') end
+
+	local input = io.read('*a')
+	local data = (not input or input == '') and {} or json.parse(input)
+	if type(data) ~= 'table' then return failure('invalid_request') end
+	if method == 'status' then return status(data, uci.cursor(), ubus.connect(nil, 2)) end
+
+	local lock, _, openError = nixio.open('/var/lock/luci-photonicat2.lock', 'a', 'rw-------')
+	if not lock then return failure('lock_failed', openError) end
+	local locked, errno, lockError = lock:lock('tlock', 0)
+	if not locked then
+		lock:close()
+		if locked == false or errno == nixio.const.EACCES then return failure('busy') end
+		return failure('lock_failed', lockError)
+	end
+	local cursor = (method == 'service' or method == 'display_settings') and uci.cursor()
+	local conn = method == 'display_settings' and ubus.connect(nil, 2)
+	local ok, result = pcall(methods[method], data, cursor, conn)
+	lock:close()
+	return ok and result or failure('backend_unavailable', method .. ': ' .. tostring(result))
+end
+
+local ok, result = pcall(dispatch)
+print(json.stringify(ok and result or failure('backend_unavailable', tostring(result))))

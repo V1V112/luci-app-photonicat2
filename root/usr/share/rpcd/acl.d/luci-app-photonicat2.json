@@ -1,0 +1,11 @@
+{
+	"luci-app-photonicat2": {
+		"description": "Manage Photonicat 2 power and mini display",
+		"read": {
+			"ubus": { "photonicat2": [ "status" ] }
+		},
+		"write": {
+			"ubus": { "photonicat2": [ "service", "charge_limit", "display_settings", "next_page" ] }
+		}
+	}
+}
