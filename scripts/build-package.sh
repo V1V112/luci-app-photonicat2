@@ -54,7 +54,7 @@ else
   fi
 fi
 
-make -j"$(nproc)" package/luci-app-photonicat2/compile PHOTONICAT2_SDK=1 V=s
+make -j"$(nproc)" package/luci-app-photonicat2/compile PHOTONICAT2_SDK=1 CONFIG_AUTOREMOVE= V=s
 mapfile -t packages < <(find bin/packages/aarch64_generic -type f -name "luci-app-photonicat2*.$format")
 if [[ ${#packages[@]} -ne 1 ]]; then
   printf 'Expected exactly one aarch64_generic .%s package.\n' "$format" >&2
@@ -73,6 +73,8 @@ else
   grep -E 'arch:[[:space:]]+aarch64_generic' "$scratch/apk-metadata"
   grep -Eq 'pcat-manager' "$scratch/apk-metadata"
   grep -Eq 'pcat2-display-mini' "$scratch/apk-metadata"
+  grep -Eq 'pre-install:' "$scratch/apk-metadata"
+  grep -Eq 'pre-upgrade:' "$scratch/apk-metadata"
   grep -FRq 'ariaboard,photonicat2' build_dir/target-*/luci-app-photonicat2*/apk-aarch64_generic/luci-app-photonicat2/preinst
 fi
 cp "$package" "$output/"
