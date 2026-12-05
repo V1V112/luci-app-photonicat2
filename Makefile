@@ -9,15 +9,15 @@ PHOTONICAT2_RUNTIME_DEPS:=luci-base lua libubus-lua libuci-lua luci-lib-jsonc lu
 LUCI_PKGARCH:=$(ARCH_PACKAGES)
 
 # The generic armv8 SDK also builds packages for the opkg-era firmware.
-# Keep the companion dependencies in the package metadata without needing
-# their sources in this SDK. Firmware builds retain the device selector.
+# Firmware builds retain the exact device selector. The packaged
+# dependencies and live board check apply to both build modes.
 ifeq ($(PHOTONICAT2_SDK),1)
   LUCI_DEPENDS:=@aarch64
-  LUCI_EXTRA_DEPENDS:=$(subst $(space),$(comma),$(PHOTONICAT2_RUNTIME_DEPS))
   LUCI_MINIFY_JS:=0
 else
-  LUCI_DEPENDS:=@TARGET_rockchip_armv8_DEVICE_ariaboard_photonicat2 $(addprefix +,$(PHOTONICAT2_RUNTIME_DEPS))
+  LUCI_DEPENDS:=@TARGET_rockchip_armv8_DEVICE_ariaboard_photonicat2
 endif
+LUCI_DEPENDS+=$(addprefix +,$(PHOTONICAT2_RUNTIME_DEPS))
 
 define Package/$(PKG_NAME)/preinst
 #!/bin/sh

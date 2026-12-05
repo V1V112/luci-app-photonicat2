@@ -65,11 +65,12 @@ package="${packages[0]}"
 if [[ $format == ipk ]]; then
   tar -xzf "$package" -O ./control.tar.gz | tar -xz -C "$scratch"
   grep -Fx 'Architecture: aarch64_generic' "$scratch/control"
-  grep -q 'pcat-manager.*pcat2-display-mini' "$scratch/control"
+  grep '^Depends:' "$scratch/control" | grep -q 'pcat-manager'
+  grep '^Depends:' "$scratch/control" | grep -q 'pcat2-display-mini'
   grep -Fq 'ariaboard,photonicat2' "$scratch/preinst"
 else
   staging_dir/host/bin/apk adbdump "$package" > "$scratch/apk-metadata"
-  grep -Eq 'arch: aarch64_generic' "$scratch/apk-metadata"
+  grep -E 'arch:[[:space:]]+aarch64_generic' "$scratch/apk-metadata"
   grep -Eq 'pcat-manager' "$scratch/apk-metadata"
   grep -Eq 'pcat2-display-mini' "$scratch/apk-metadata"
   grep -FRq 'ariaboard,photonicat2' build_dir/target-*/luci-app-photonicat2*/apk-aarch64_generic/luci-app-photonicat2/preinst
