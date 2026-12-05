@@ -26,7 +26,7 @@ jobs:
         env:
           DISPLAY_PAYLOAD: ${{ runner.temp }}/display-payload.tar.gz
         run: |
-          go test -run 'TestManaged|TestParseMT5700MSMS|TestHTTPCov(ServeFrame|ResetConfig|TryPublish)|TestPDCovCollectBatteryData|TestUtilCovIdleState' .
+          go test .
           GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o pcat2_mini_display .
           tar -czf "$DISPLAY_PAYLOAD" pcat2_mini_display assets themes
       - uses: actions/upload-artifact@v4

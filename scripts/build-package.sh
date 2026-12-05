@@ -34,8 +34,8 @@ mkdir sdk
 tar --zstd -xf "$sdk" -C sdk --strip-components=1
 cd sdk
 
-./scripts/feeds update packages luci
-./scripts/feeds install glib2
+./scripts/feeds update base packages luci
+./scripts/feeds install glib2 libusb-1.0 libjson-c
 for package in "${suite[@]}"; do
   cp -a "$project/$package" "package/$package"
 done

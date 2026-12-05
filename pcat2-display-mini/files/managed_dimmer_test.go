@@ -77,6 +77,22 @@ func TestManagedDimmerUsesPowerInput(t *testing.T) {
 	}
 	check(unplugged.Add(3*time.Second), dimmerPowerExternal, 25)
 
+	active := weAreRunning()
+	setWeAreRunning(true)
+	t.Cleanup(func() { setWeAreRunning(active) })
+	for _, test := range []struct {
+		idle time.Duration
+		want int
+	}{
+		{24 * time.Second, STATE_ACTIVE},
+		{25 * time.Second, STATE_FADE_OUT},
+		{25*time.Second + fadeDuration, STATE_IDLE},
+	} {
+		if state := utilCovIdleStateFor(test.idle); state != test.want {
+			t.Fatalf("after %s idle, got %s, want %s", test.idle, stateName(state), stateName(test.want))
+		}
+	}
+
 	res := httpCovGet(t, getStatus, "")
 	defer res.Body.Close()
 	var status struct {

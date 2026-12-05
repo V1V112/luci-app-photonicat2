@@ -26,7 +26,7 @@ define Package/pcat-manager
   TITLE:=Photonicat 2 power management service
   URL:=https://github.com/photonicat/rockchip_rk3568_pcat_manager
   DEPENDS:=$(PHOTONICAT2_TARGET) +glib2 +libusb-1.0 +libjson-c
-  $(if $(filter 1,$(PHOTONICAT2_SDK)),EXTRA_DEPENDS:=kmod-photonicat-pm)
+  $(if $(filter 1,$(PHOTONICAT2_SDK)),EXTRA_DEPENDS:=kmod-photonicat-pm (>=0))
 endef
 
 define Package/pcat-manager/preinst

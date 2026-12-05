@@ -26,7 +26,7 @@ GO_PKG_LDFLAGS_X:=main.version=$(PKG_VERSION)
 ifeq ($(PHOTONICAT2_SDK),1)
   PHOTONICAT2_TARGET:=@aarch64
 else
-  PHOTONICAT2_TARGET:=@TARGET_rockchip_armv8_DEVICE_ariaboard_photonicat2 +luci-app-mt5700m +mt5700m-transport +iw
+  PHOTONICAT2_TARGET:=@TARGET_rockchip_armv8_DEVICE_ariaboard_photonicat2
 endif
 
 include $(INCLUDE_DIR)/package.mk
@@ -56,8 +56,7 @@ define Package/pcat2-display-mini
   CATEGORY:=Utilities
   TITLE:=Photonicat 2 mini display
   URL:=https://github.com/photonicat/photonicat2_mini_display
-  DEPENDS:=$(PHOTONICAT2_TARGET)
-  $(if $(filter 1,$(PHOTONICAT2_SDK)),EXTRA_DEPENDS:=luci-app-mt5700m$(comma) mt5700m-transport$(comma) iw)
+  DEPENDS:=$(PHOTONICAT2_TARGET) +luci-app-mt5700m +mt5700m-transport +iw
 endef
 
 define Package/pcat2-display-mini/preinst
