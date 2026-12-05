@@ -1,0 +1,89 @@
+--- a/main.go
++++ b/main.go
+@@ -913,7 +913,12 @@
+ 	startPageSensitiveCollector(currentPage0Interval, page0Reschedule[1], &networkGatherInterval, func() {
+ 		collectNetworkData(cfg)
+ 	})
+-	startPageSensitiveCollector(currentPage0Interval, page0Reschedule[2], nil, getInfoFromPcatWeb)
++	if useMT5700M() {
++		startPageSensitiveCollector(func() time.Duration { return 15 * time.Second }, nil, nil, collectMT5700MLocalData)
++		startPageSensitiveCollector(func() time.Duration { return 2 * time.Minute }, nil, nil, collectMT5700MStatus)
++	} else {
++		startPageSensitiveCollector(currentPage0Interval, page0Reschedule[2], nil, getInfoFromPcatWeb)
++	}
+ 	startPageSensitiveCollector(currentPage0Interval, page0Reschedule[3], nil, collectWANNetworkSpeed)
+ 	// GPS: 1 Hz while the GPS page is visible, 30 s otherwise. This collector
+ 	// also adds/removes the GPS page as the web toggle flips.
+--- a/linuxFallback.go
++++ b/linuxFallback.go
+@@ -97,8 +97,10 @@
+ 	if n, err := countDHCPLeases(); err == nil {
+ 		globalData.Store("DHCPClientsCount", n)
+ 	}
+-	if n, err := countWifiStations(); err == nil {
+-		globalData.Store("WiFiClientsCount", n)
++	if !useMT5700M() {
++		if n, err := countWifiStations(); err == nil {
++			globalData.Store("WiFiClientsCount", n)
++		}
+ 	}
+ 
+ 	// collectNetworkData() already fetches the public IP under PUBLIC_IP;
+@@ -109,8 +111,10 @@
+ 		}
+ 	}
+ 
+-	collectModemInfoFromMMCLI()
+-	collectVnstatUsage(dev)
++	if !useMT5700M() {
++		collectModemInfoFromMMCLI()
++		collectVnstatUsage(dev)
++	}
+ }
+ 
+ // netdevHasCarrier reports whether a physical ethernet-style netdev currently
+@@ -193,6 +197,11 @@
+ // connection vocabulary used by pcat-manager-web ("wan"/"wifi"/"mobile",
+ // "wired"/"wifi"/"mobile") plus a short human label for the WAN row.
+ func classifyEgress(dev string) (egress, conn, label string) {
++	if useMT5700M() {
++		if label, ok := mt5700mWANLabel(dev); ok {
++			return "mobile", "mobile", label
++		}
++	}
+ 	switch {
+ 	case dev == "":
+ 		return "", "", "-"
+--- a/processData.go
++++ b/processData.go
+@@ -615,7 +615,7 @@
+ 			return best, nil
+ 		}
+ 	}
+-	if isOpenWRT() {
++	if isOpenWRT() && !useMT5700M() {
+ 		return "br-lan", nil
+ 	}
+ 	return "", fmt.Errorf("WAN interface not found")
+@@ -880,6 +880,9 @@
+ 	// only path while dark) so wake never shows a 15-minute-old public IP
+ 	// from a previous uplink.
+ 	applyLocalNetworkIPs()
++	if useMT5700M() {
++		return // The local Wi-Fi collector owns SSIDs and client counts.
++	}
+ 
+ 	// SSID rows (page 3). When pcat-manager-web is up it already populated
+ 	// SSID/SSID2 from its per-radio wifi_interfaces (which knows onboard vs PCIe
+@@ -1138,7 +1141,10 @@
+ // pcat-manager-web is down, and as a fast path from collectLinkStatus).
+ func applyLocalNetworkIPs() {
+ 	dev := getDefaultRouteDev()
+-	egress, conn, _ := classifyEgress(dev)
++	egress, conn, label := classifyEgress(dev)
++	if useMT5700M() {
++		globalData.Store("NetworkModeLabel", label)
++	}
+ 	// Keep the top-bar icon honest even when the web dashboard poll is on a
+ 	// 60s cadence (any page other than page 0, or screen dark).
+ 	globalData.Store("ActiveEgress", egress)

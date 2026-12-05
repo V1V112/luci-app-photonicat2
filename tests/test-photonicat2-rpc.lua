@@ -1,11 +1,11 @@
-local script = 'root/usr/libexec/rpcd/photonicat2'
+local script = "luci-app-photonicat2/root/usr/libexec/rpcd/photonicat2"
 local board, payload, reply, packet = 'ariaboard,photonicat2'
 local manager, display = 'pcat-manager', 'pcat2-display-mini'
 local config = { [manager] = { enabled = '0' }, [display] = { enabled = '1' } }
 local running = { [manager] = false, [display] = true }
 local lockMode, serviceStatus, pmuUp, displayUp = 'ok', true, true, true
 local restarts, logs = 0, {}
-local hasAdvanced = true
+local hasAdvanced, hasDimmerStatus = true, true
 local previewFrame = '\137PNG\r\n\26\nIEND\174B\096\130'
 local power = { ['battery-voltage'] = 8390, ['charge-percentage'] = 10000 }
 local limit = 80
@@ -21,6 +21,11 @@ package.preload['luci.jsonc'] = function()
 			if raw == 'request' then return payload end
 			if raw == 'event' then return { command = 'button' } end
 			if raw == 'brightness' then return { status = 'ok', max_brightness = 100 } end
+			if raw == 'display-status' then
+				if not hasDimmerStatus then return { status = 'ok' } end
+				return { status = 'ok', max_brightness = 100,
+					dimmer = { power = 'dc', activeSeconds = 180, batterySeconds = 30, dcSeconds = 180 } }
+			end
 			if raw == 'page' then return { status = 'page change triggered' } end
 			if raw ~= 'reply' then return nil end
 			local result = { command = packet.command, code = 0 }
@@ -104,6 +109,7 @@ io.open = function(path)
 		['/sys/class/backlight/backlight/brightness'] = '100',
 		['/sys/class/backlight/backlight/max_brightness'] = '1666'
 	}
+	if path == '/sys/class/backlight/backlight/actual_brightness' then return nil end
 	local value = assert(files[path], path)
 	return { read = function() return value end, close = function() end }
 end
@@ -111,7 +117,7 @@ io.read = function() return 'request' end
 io.popen = function(command)
 	assert(command:find('127.0.0.1:8081', 1, true))
 	local method = command:match('/api/v1/([%w_]+)')
-	local result = assert(({ go_get_max_backlight = 'brightness', go_changePage = 'page', go_frame = previewFrame })[method])
+	local result = assert(({ go_get_status = 'display-status', go_get_max_backlight = 'brightness', go_changePage = 'page', go_frame = previewFrame })[method])
 	return { read = function() return displayUp and result or nil end, close = function() end }
 end
 os.execute = function(command)
@@ -149,6 +155,12 @@ assert(invoke('display_settings', { brightness = '50', sms = '0', batterySeconds
 status = invoke('status')
 assert(status.display.brightness == '50' and status.display.sms == '0' and restarts == 1)
 assert(status.display.batterySeconds == '30' and status.display.dcSeconds == '180')
+assert(status.display.dimmer.power == 'dc' and status.display.dimmer.activeSeconds == 180)
+assert(status.display.dimmer.batterySeconds == 30 and status.display.dimmer.dcSeconds == 180)
+hasDimmerStatus = false
+assert(invoke('status').display.effectiveBrightness == 100)
+assert(invoke('status').display.dimmer == nil)
+hasDimmerStatus = true
 assert(invoke('display_settings', { brightness = '101', sms = '0' }).error == 'invalid_brightness')
 assert(invoke('display_settings', { brightness = '25', sms = 'yes' }).error == 'invalid_sms')
 assert(invoke('display_settings', { brightness = '25', sms = '0', batterySeconds = '0' }).error == 'invalid_dimmer_time')

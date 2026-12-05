@@ -1,0 +1,25 @@
+--- a/utils.go
++++ b/utils.go
+@@ -993,10 +993,9 @@
+ 		userPath = utilCovEtcUserConfigPath
+ 	}
+ 
+-	userCfg, err = loadConfig(userPath)
++	userCfg, err = loadManagedUserConfig(userPath, dftCfg.ShowSms)
+ 	if err != nil {
+ 		log.Printf("USER CFG: read failed (%v), using empty overrides", err)
+-		userCfg = Config{}
+ 	} else {
+ 		log.Println("USER CFG: READ SUCCESS")
+ 	}
+--- a/httpServer.go
++++ b/httpServer.go
+@@ -552,7 +552,7 @@
+ 
+ func resetConfig(c *fiber.Ctx) error {
+ 	cfg = dftCfg
+-	userCfg = Config{}
++	userCfg = Config{ShowSms: dftCfg.ShowSms}
+ 	saveUserConfigToFile()
+ 	return c.JSON(fiber.Map{"status": "ok"})
+ }

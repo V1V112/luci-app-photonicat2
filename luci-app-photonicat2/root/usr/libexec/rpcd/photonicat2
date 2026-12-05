@@ -101,6 +101,7 @@ local function pmu(command, value)
 end
 
 local displayURLs = {
+	status = '/api/v1/go_get_status.json',
 	brightness = '/api/v1/go_get_max_backlight',
 	nextPage = '/api/v1/go_changePage',
 	preview = '/api/v1/go_frame.png?fresh=1'
@@ -146,7 +147,7 @@ local function status(_, cursor, conn)
 		sms = cursor:get(services.display, 'main', 'show_sms') or '',
 		batterySeconds = cursor:get(services.display, 'main', 'dimmer_time_on_battery') or '',
 		dcSeconds = cursor:get(services.display, 'main', 'dimmer_time_on_dc') or '',
-		backlight = readBacklight('brightness'),
+		backlight = readBacklight('actual_brightness') or readBacklight('brightness'),
 		backlightMax = readBacklight('max_brightness')
 	}
 	display.managedSettings = managedSettingsAvailable()
@@ -173,9 +174,15 @@ local function status(_, cursor, conn)
 		end
 	end
 	if display.running then
-		local brightness = displayCall('brightness')
-		if brightness and brightness.status == 'ok' and type(brightness.max_brightness) == 'number' then
-			display.effectiveBrightness = brightness.max_brightness
+		local active = displayCall('status')
+		if active and active.status == 'ok' and type(active.dimmer) == 'table' then
+			display.dimmer = active.dimmer
+		end
+		if not active or active.status ~= 'ok' or type(active.max_brightness) ~= 'number' then
+			active = displayCall('brightness')
+		end
+		if active and active.status == 'ok' and type(active.max_brightness) == 'number' then
+			display.effectiveBrightness = active.max_brightness
 		end
 	end
 	return { ok = true, manager = manager, display = display, power = power }

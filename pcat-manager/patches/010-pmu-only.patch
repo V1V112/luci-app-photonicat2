@@ -1,0 +1,162 @@
+diff --git a/meson.build b/meson.build
+index 6cabce7..3726de7 100644
+--- a/meson.build
++++ b/meson.build
+@@ -7,6 +7,5 @@ gthread2_deps = dependency('gthread-2.0')
+ libusb1_deps = dependency('libusb-1.0')
+ jsonc_deps = dependency('json-c')
+ thread_deps = dependency('threads')
+-zlib_deps = dependency('zlib')
+ 
+ subdir('src')
+diff --git a/src/common.h b/src/common.h
+index 332be72..aebd93f 100644
+--- a/src/common.h
++++ b/src/common.h
+@@ -102,6 +102,7 @@ PCatManagerUserConfigData *pcat_main_user_config_data_get();
+ void pcat_main_user_config_data_sync();
+ void pcat_main_request_shutdown(gboolean send_pmu_request);
+ PCatManagerRouteMode pcat_main_network_route_mode_get();
++gboolean pcat_main_is_pmu_only(void);
+ gboolean pcat_main_is_running_on_distro();
+ void pcat_main_network_modem_iface_auto_stop_set(gboolean enabled);
+ 
+diff --git a/src/controller.c b/src/controller.c
+index 5d9bbd2..76514e8 100644
+--- a/src/controller.c
++++ b/src/controller.c
+@@ -1,3 +1,4 @@
++#include <errno.h>
+ #include <string.h>
+ #include <glib/gstdio.h>
+ #include <gio/gio.h>
+@@ -2554,6 +2555,14 @@ static gboolean pcat_controller_unix_socket_open(
+ 
+     g_object_unref(address);
+ 
++    if(g_chmod(PCAT_CONTROLLER_SOCKET_FILE, 0600)!=0)
++    {
++        g_warning("Failed to restrict controller socket: %s", g_strerror(errno));
++        g_object_unref(service);
++        g_remove(PCAT_CONTROLLER_SOCKET_FILE);
++        return FALSE;
++    }
++
+     ctrl_data->control_socket_service = service;
+     ctrl_data->control_connection_table = g_hash_table_new_full(
+         g_direct_hash, g_direct_equal, NULL, (GDestroyNotify)
+@@ -2613,8 +2622,13 @@ gboolean pcat_controller_init()
+         g_str_hash, g_str_equal, g_free, NULL);
+     for(i=0;g_pcat_controller_command_list[i].command!=NULL;i++)
+     {
++        const gchar *command = g_pcat_controller_command_list[i].command;
++        if(pcat_main_is_pmu_only() && g_str_has_prefix(command, "modem-"))
++        {
++            continue;
++        }
+         g_hash_table_replace(g_pcat_controller_data.command_table,
+-            g_strdup(g_pcat_controller_command_list[i].command),
++            g_strdup(command),
+             g_pcat_controller_command_list[i].callback);
+     }
+ 
+diff --git a/src/main.c b/src/main.c
+index 0753d3f..79d2a9e 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -77,6 +77,7 @@ const PCatManagerRouteMode g_pcat_main_iface_route_mode[
+ 
+ static gboolean g_pcat_main_cmd_daemonsize = FALSE;
+ static gboolean g_pcat_main_cmd_distro = FALSE;
++static gboolean g_pcat_main_cmd_pmu_only = FALSE;
+ 
+ static GMainLoop *g_pcat_main_loop = NULL;
+ 
+@@ -103,6 +104,8 @@ static GOptionEntry g_pcat_cmd_entries[] =
+         "Run as a daemon", NULL },
+     { "distro", 0, 0, G_OPTION_ARG_NONE, &g_pcat_main_cmd_distro,
+         "Run this program on normal Linux distros (not OpenWRT)", NULL },
++    { "pmu-only", 0, 0, G_OPTION_ARG_NONE, &g_pcat_main_cmd_pmu_only,
++        "Manage the PMU without controlling the modem or network", NULL },
+     { NULL, 0, 0, G_OPTION_ARG_NONE, NULL, NULL, NULL }
+ };
+ 
+@@ -957,7 +960,7 @@ int main(int argc, char *argv[])
+             "power management may not work!");
+     }
+ 
+-    if(!pcat_modem_manager_init())
++    if(!g_pcat_main_cmd_pmu_only && !pcat_modem_manager_init())
+     {
+         g_warning("Failed to initialize modem manager, "
+             "LTE/5G modem may not work!");
+@@ -974,7 +977,7 @@ int main(int argc, char *argv[])
+             g_pcat_main_user_config_data.modem_iface_auto_stop;
+     }
+ 
+-    if(!g_pcat_main_cmd_distro)
++    if(!g_pcat_main_cmd_distro && !g_pcat_main_cmd_pmu_only)
+     {
+         /* The MWAN route check thread polls all WAN/WWAN interfaces via
+          * ubus every few seconds. Only spawn it when wired/mobile
+@@ -1019,7 +1022,10 @@ int main(int argc, char *argv[])
+     g_pcat_main_loop = NULL;
+ 
+     pcat_controller_uninit();
+-    pcat_modem_manager_uninit();
++    if(!g_pcat_main_cmd_pmu_only)
++    {
++        pcat_modem_manager_uninit();
++    }
+     pcat_pmu_manager_uninit();
+     g_option_context_free(context);
+     pcat_main_config_data_clear();
+@@ -1053,6 +1059,11 @@ PCatManagerRouteMode pcat_main_network_route_mode_get()
+     return g_pcat_main_network_route_mode;
+ }
+ 
++gboolean pcat_main_is_pmu_only(void)
++{
++    return g_pcat_main_cmd_pmu_only;
++}
++
+ gboolean pcat_main_is_running_on_distro()
+ {
+     return g_pcat_main_cmd_distro;
+diff --git a/src/meson.build b/src/meson.build
+index ef54d57..0024d03 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -26,31 +26,3 @@ executable('pcat-manager',
+         thread_deps
+     ]
+ )
+-
+-executable('fm350-mm',
+-    ['fm350-mm.c'],
+-    install: true
+-)
+-
+-executable('mt5700-mm',
+-    ['mt5700-mm.c'],
+-    install: true
+-)
+-
+-pcat_pmu_updater_sources = [
+-    'pcat-pmu-updater.c'
+-]
+-
+-pcat_pmu_updater_headers = [
+-
+-]
+-
+-executable('pcat-pmu-updater',
+-    pcat_pmu_updater_sources,
+-    pcat_pmu_updater_headers,
+-    install: true,
+-    dependencies : [
+-        glib2_deps,
+-        zlib_deps
+-    ]
+-)
+\ No newline at end of file

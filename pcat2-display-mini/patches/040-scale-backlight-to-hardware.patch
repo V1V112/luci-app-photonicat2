@@ -1,0 +1,55 @@
+--- a/main.go
++++ b/main.go
+@@ -222,7 +222,7 @@ var (
+ 	lastBrightness = -1
+ 
+ 	mu          sync.Mutex
+-	lastLogical int         // last requested brightness (0–100)
++	lastLogical = -1        // no brightness has been applied yet
+ 	offTimer    *time.Timer // timer that will write 0 after delay
+ 
+ 	smsPagesImages []*image.RGBA
+--- a/utils.go
++++ b/utils.go
+@@ -267,13 +267,7 @@ func setBacklight(brightness int) {
+ 	// Get effective max brightness (runtime override or config)
+ 	effectiveMaxBrightness := getEffectiveMaxBrightness()
+ 
+-	// clamp into 0..effectiveMaxBrightness
+-	switch {
+-	case brightness < cfg.ScreenMinBrightness:
+-		brightness = cfg.ScreenMinBrightness
+-	case brightness > effectiveMaxBrightness:
+-		brightness = effectiveMaxBrightness
+-	}
++	brightness = min(effectiveMaxBrightness, max(cfg.ScreenMinBrightness, brightness))
+ 
+ 	if brightness == lastLogical {
+ 		return
+@@ -286,12 +280,11 @@ func setBacklight(brightness int) {
+ 		offTimer = nil
+ 	}
+ 
+-	// PWM backlight now supports a true physical 0, so logical brightness maps
+-	// directly to the physical value (no more forcing 0 → 1).
+-	phys := brightness
++	// OpenWrt exposes PWM levels in sysfs; the display uses percentages.
++	phys := (int64(brightness)*int64(backlightHardwareMax()) + 50) / 100
+ 
+ 	// perform the write
+-	if err := os.WriteFile(utilCovBacklightPath, []byte(strconv.Itoa(phys)), 0644); err != nil {
++	if err := os.WriteFile(utilCovBacklightPath, []byte(strconv.FormatInt(phys, 10)), 0644); err != nil {
+ 		log.Printf("backlight write error: %v", err)
+ 	} else {
+ 		//log.Printf("→ physical backlight %d", phys)
+@@ -528,7 +521,9 @@ func getBacklight() int {
+ 		log.Printf("getBacklight parse error: %v", err)
+ 		return 0
+ 	}
+-	return brightness
++	maximum := backlightHardwareMax()
++	brightness = min(max(brightness, 0), maximum)
++	return int((int64(brightness)*100 + int64(maximum)/2) / int64(maximum))
+ }
+ 
+ func fadeBacklight(wantValue int, timePeriod time.Duration) {

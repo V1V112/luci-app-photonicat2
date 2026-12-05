@@ -1,14 +1,37 @@
-# 光影猫二代 LuCI 管理页
+# 光影猫二代管理套件
 
-在「系统 → 光影猫二代」管理电源和机身副屏。副屏设置支持亮度上下限、两种供电模式的变暗时间、短信显示开关和条数、两个探测站点和探测协议、经典黄／霓虹／极光／落日配色，以及当前画面预览。留空的设置使用副屏自身配置。配色覆盖在当前布局上，切回「使用副屏原配置」可恢复布局原有颜色。
+在「系统 → 光影猫二代」控制电源管理服务和机身副屏。套件在同一仓库维护并构建三个包。
 
-## 安装
+| 包名 | 功能 |
+| --- | --- |
+| `pcat-manager` | PMU 服务、充电上限和电源读数 |
+| `pcat2-display-mini` | 副屏绘制、背光调节和短信 |
+| `luci-app-photonicat2` | LuCI 管理页、设置与预览 |
 
-从 [Releases](https://github.com/V1V112/luci-app-photonicat2/releases) 下载与你的固件包管理器对应的文件。软件包只适用于板型为 `ariaboard,photonicat2` 的光影猫二代，软件包架构为 `aarch64_generic`。固件需要提供 `pcat-manager` 和 `pcat2-display-mini`。
+## 安装或升级
 
-- opkg 固件使用 `opkg install ./luci-app-photonicat2_*_aarch64_generic.ipk`。
-- apk 固件在核对发布页的 `SHA256SUMS` 后，使用 `apk add --allow-untrusted ./luci-app-photonicat2-*.apk` 安装本地包。
+从 [Releases](https://github.com/V1V112/luci-app-photonicat2/releases) 下载同一个版本中、与你的包管理器匹配的三个文件。硬件必须是板型 `ariaboard,photonicat2` 的光影猫二代，包架构为 `aarch64_generic`。设备的固件需要已有 PMU 驱动 `kmod-photonicat-pm`，以及用于副屏数据和短信的 `luci-app-mt5700m` 和 `mt5700m-transport`。
 
-最低亮度、短信条数、双站点探测和配色需要新版固件配套的 `pcat2-display-mini`（包修订版 r5 或更新）。已安装旧版副屏服务时，管理页仍可使用原有控制和预览。
+在只含本次下载文件的目录中安装三包。apk 本地安装前先用发布页提供的 `SHA256SUMS` 核对文件。
 
-GitHub Actions 使用 ImmortalWrt 的 rockchip/armv8 SDK 构建。手动运行可生成测试产物，推送版本标签会将两种包及 SHA-256 校验文件发布到 GitHub Releases。
+```sh
+# opkg 固件
+opkg install ./pcat-manager_*.ipk ./pcat2-display-mini_*.ipk ./luci-app-photonicat2_*.ipk
+
+# apk 固件
+apk add --allow-untrusted ./pcat-manager-*.apk ./pcat2-display-mini-*.apk ./luci-app-photonicat2-*.apk
+```
+
+首次使用，在 LuCI 中分别启用并启动电源管理和副屏服务。原有 UCI 设置和副屏布局由各自的软件包保留。
+
+## 副屏设置
+
+- 亮度上限控制亮屏时的背光。最低亮度是变暗后的背光，设为 0 可熄屏。
+- 分别设置电池和外接电源的亮屏时间，从最近一次唤醒或操作开始计时。页面「当前变暗计时」显示副屏实际使用的供电模式和时间。电池达到充电上限或暂停充电后，会继续用外接电源的设置，直至拔掉电源。
+- 可以调整短信页开关和数量，配置两组探测目标和协议，选择配色和预览当前画面。配色会保留现有布局。留空使用副屏原配置。
+
+## 构建
+
+将 `pcat-manager/`、`pcat2-display-mini/`、`luci-app-photonicat2/` 作为三个包目录加入 OpenWrt/ImmortalWrt 构建树。三个包共用仓库提交，在固件中只为光影猫二代提供。
+
+GitHub Actions 使用 ImmortalWrt rockchip/armv8 SDK 构建 opkg 和 apk 包。手动运行生成测试产物，推送版本标签发布三个包的两种格式及 SHA-256 校验文件。

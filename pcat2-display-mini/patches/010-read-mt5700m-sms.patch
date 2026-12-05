@@ -1,0 +1,53 @@
+--- a/processSms.go
++++ b/processSms.go
+@@ -225,6 +225,10 @@
+ 	smsLimit := 10
+ 	if cfg != nil && cfg.SmsLimitForScreen > 0 {
+ 		smsLimit = cfg.SmsLimitForScreen
++	}
++
++	if useMT5700M() {
++		return getMT5700MSMS(smsLimit)
+ 	}
+ 
+ 	// 1. Make the request
+@@ -706,6 +710,9 @@
+ func getSmsPages() {
+ 	firstFetchComplete := false
+ 	startupRetryInterval := 3 * time.Second
++	if useMT5700M() {
++		startupRetryInterval = baseSmsInterval
++	}
+ 
+ 	getSmsInterval := func() time.Duration {
+ 		if !firstFetchComplete {
+@@ -726,7 +733,7 @@
+ 			firstFetchComplete = true
+ 			log.Println("Startup: SMS fetch successful on first try, lenSmsPagesImages:", lenSmsPagesImages)
+ 		} else {
+-			log.Println("Startup: SMS fetch failed, will retry every 3 seconds...")
++			log.Printf("Startup: SMS fetch failed, will retry every %s", startupRetryInterval)
+ 		}
+ 		totalNumPages = cfgNumPages + lenSmsPagesImages
+ 	}
+--- a/go.mod
++++ b/go.mod
+@@ -20,6 +20,7 @@
+ 	github.com/photonicat/periph.io-gc9307 v1.1.1-0.20260531145952-95355ebb4712
+ 	github.com/srwiley/oksvg v0.0.0-20221011165216-be6e8873101c
+ 	github.com/srwiley/rasterx v0.0.0-20220730225603-2ab79fcdd4ef
++	github.com/warthog618/sms v0.3.1-0.20241127015814-5a8659af51a6
+ 	golang.org/x/image v0.41.0
+ 	golang.org/x/sys v0.45.0
+ 	periph.io/x/conn/v3 v3.7.2
+--- a/go.sum
++++ b/go.sum
+@@ -46,6 +46,8 @@
+ github.com/valyala/bytebufferpool v1.0.0/go.mod h1:6bBcMArwyJ5K/AmCkWv1jt77kVWyCJ6HpOuEn7z0Csc=
+ github.com/valyala/fasthttp v1.65.0 h1:j/u3uzFEGFfRxw79iYzJN+TteTJwbYkru9uDp3d0Yf8=
+ github.com/valyala/fasthttp v1.65.0/go.mod h1:P/93/YkKPMsKSnATEeELUCkG8a7Y+k99uxNHVbKINr4=
++github.com/warthog618/sms v0.3.1-0.20241127015814-5a8659af51a6 h1:6BFjdDeWQBIM57gbHym2kon4bNPV+lvIWXmlcKp17LE=
++github.com/warthog618/sms v0.3.1-0.20241127015814-5a8659af51a6/go.mod h1:+bYZGeBxu003sxD5xhzsrIPBAjPBzTABsRTwSpd7ld4=
+ github.com/xyproto/randomstring v1.0.5 h1:YtlWPoRdgMu3NZtP45drfy1GKoojuR7hmRcnhZqKjWU=
+ github.com/xyproto/randomstring v1.0.5/go.mod h1:rgmS5DeNXLivK7YprL0pY+lTuhNQW3iGxZ18UQApw/E=
+ github.com/yuin/goldmark v1.2.1/go.mod h1:3hX8gzYuyVAZsxl0MRgGTJEmQBFcNTphYh9decYSb74=

@@ -85,6 +85,7 @@ return view.extend({
 		var currentLimit = E('span');
 		var effectiveBrightness = E('span');
 		var actualBrightness = E('span');
+		var activeDimmer = E('span', {}, '—');
 		var limit = entry('pcat2-charge-limit', 50, 100);
 		var brightness = entry('pcat2-max-brightness', 0, 100);
 		var batterySeconds = entry('pcat2-battery-seconds', 1, maxDimmerSeconds);
@@ -196,6 +197,15 @@ return view.extend({
 				temperature.textContent = value(power.temperature, ' °C');
 				currentLimit.textContent = value(power.limit, '%');
 				updateBacklight(report.display);
+				var dimmer = report.display.dimmer || {};
+				var dimmerPower = dimmer.power === 'dc' ? _('外接电源') :
+					dimmer.power === 'battery' ? _('电池供电') : _('供电状态未知');
+				activeDimmer.textContent = typeof dimmer.activeSeconds === 'number' ?
+					dimmerPower + ' · ' + value(dimmer.activeSeconds, ' s') : '—';
+				batterySeconds.placeholder = typeof dimmer.batterySeconds === 'number' ?
+					String(dimmer.batterySeconds) : inherited;
+				dcSeconds.placeholder = typeof dimmer.dcSeconds === 'number' ?
+					String(dimmer.dcSeconds) : inherited;
 				if (!edited.power) limit.value = power.limit == null ? '' : power.limit;
 				if (!edited.display) {
 					brightness.value = report.display.brightness || '';
@@ -213,7 +223,7 @@ return view.extend({
 			}).catch(function(err) {
 				if (state) state.manager.running = state.display.running = null;
 				powerState.textContent = displayState.textContent = _('状态未知');
-				[battery, supply, temperature, currentLimit, effectiveBrightness, actualBrightness].forEach(function(node) { node.textContent = '—'; });
+				[battery, supply, temperature, currentLimit, effectiveBrightness, actualBrightness, activeDimmer].forEach(function(node) { node.textContent = '—'; });
 				if (!busy) {
 					notice.dataset.readError = '1';
 					notice.textContent = err.message;
@@ -300,6 +310,7 @@ return view.extend({
 				row(_('服务操作'), serviceButtons('display')),
 				row(_('当前背光'), actualBrightness),
 				row(_('当前亮度上限'), effectiveBrightness),
+				row(_('当前变暗计时'), activeDimmer),
 				row(_('亮度上限（%）'), brightness, brightness.id),
 				row(_('最低亮度（%）'), minBrightness, minBrightness.id),
 				row(_('电池供电亮屏时间（秒）'), batterySeconds, batterySeconds.id),
@@ -312,7 +323,7 @@ return view.extend({
 				row(_('操作'), [displayButton, ' ', pageButton]),
 				updateRequired,
 				row(_('副屏预览'), [previewButton, ' ', previewNotice, E('div', {}, previewImage)]),
-				E('p', { 'class': 'cbi-value-description' }, _('达到亮屏时间后背光会逐渐变暗，最低亮度为 0 时会熄屏。保存设置会重启正在运行的副屏。'))
+				E('p', { 'class': 'cbi-value-description' }, _('计时从最后一次按键或唤醒开始，到时后背光逐渐降到最低亮度。保存设置会重启正在运行的副屏。'))
 			])
 		]);
 		notice.dataset.readError = '1';

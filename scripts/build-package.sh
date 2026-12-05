@@ -4,6 +4,9 @@ set -euo pipefail
 project="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 format="${1:?Specify ipk or apk}"
 output="$(realpath -m "${2:?Specify the output directory}")"
+display_stage="$(realpath "${3:?Specify the prepared display payload}")"
+[[ -x $display_stage/pcat2_mini_display && -d $display_stage/assets && -d $display_stage/themes ]]
+suite=(pcat-manager pcat2-display-mini luci-app-photonicat2)
 case "$format" in
   ipk) directory="releases/24.10.7" ;;
   apk) directory="snapshots" ;;
@@ -31,20 +34,27 @@ mkdir sdk
 tar --zstd -xf "$sdk" -C sdk --strip-components=1
 cd sdk
 
-./scripts/feeds update luci
-mkdir package/luci-app-photonicat2
-cp -a "$project"/{Makefile,htdocs,root} package/luci-app-photonicat2/
+./scripts/feeds update packages luci
+./scripts/feeds install glib2
+for package in "${suite[@]}"; do
+  cp -a "$project/$package" "package/$package"
+done
+build_args=(PHOTONICAT2_SDK=1 "PHOTONICAT2_DISPLAY_STAGE=$display_stage" CONFIG_AUTOREMOVE=)
 
 # The SDK already supplies the target, toolchain and package format.
 cat >> .config <<'CONFIG'
 # CONFIG_ALL is not set
 # CONFIG_ALL_KMODS is not set
 # CONFIG_ALL_NONSHARED is not set
+CONFIG_PACKAGE_pcat-manager=m
+CONFIG_PACKAGE_pcat2-display-mini=m
 CONFIG_PACKAGE_luci-app-photonicat2=m
 CONFIG
-make defconfig PHOTONICAT2_SDK=1
+make defconfig "${build_args[@]}"
 grep -Fx 'CONFIG_TARGET_ARCH_PACKAGES="aarch64_generic"' .config
-grep -Fx 'CONFIG_PACKAGE_luci-app-photonicat2=m' .config
+for package in "${suite[@]}"; do
+  grep -Fx "CONFIG_PACKAGE_$package=m" .config
+done
 if [[ $format == apk ]]; then
   grep -Fx 'CONFIG_USE_APK=y' .config
 else
@@ -54,27 +64,46 @@ else
   fi
 fi
 
-make -j"$(nproc)" package/luci-app-photonicat2/compile PHOTONICAT2_SDK=1 CONFIG_AUTOREMOVE= V=s
-mapfile -t packages < <(find bin/packages/aarch64_generic -type f -name "luci-app-photonicat2*.$format")
-if [[ ${#packages[@]} -ne 1 ]]; then
-  printf 'Expected exactly one aarch64_generic .%s package.\n' "$format" >&2
-  exit 1
-fi
-package="${packages[0]}"
+make -j"$(nproc)" package/luci-app-photonicat2/compile "${build_args[@]}" V=s
+for name in "${suite[@]}"; do
+  mapfile -t packages < <(find bin/packages/aarch64_generic -type f -name "$name[-_]*.$format")
+  if [[ ${#packages[@]} -ne 1 ]]; then
+    printf 'Expected one aarch64_generic .%s for %s.\n' "$format" "$name" >&2
+    exit 1
+  fi
+  package="${packages[0]}"
+  case "$name" in
+    luci-app-photonicat2) payload_path=./usr/libexec/rpcd/photonicat2 ;;
+    pcat-manager) payload_path=./usr/bin/pcat-manager ;;
+    pcat2-display-mini) payload_path=./usr/bin/pcat2_mini_display ;;
+  esac
 
-if [[ $format == ipk ]]; then
-  tar -xzf "$package" -O ./control.tar.gz | tar -xz -C "$scratch"
-  grep -Fx 'Architecture: aarch64_generic' "$scratch/control"
-  grep '^Depends:' "$scratch/control" | grep -q 'pcat-manager'
-  grep '^Depends:' "$scratch/control" | grep -q 'pcat2-display-mini'
-  grep -Fq 'ariaboard,photonicat2' "$scratch/preinst"
-else
-  staging_dir/host/bin/apk adbdump "$package" > "$scratch/apk-metadata"
-  grep -E 'arch:[[:space:]]+aarch64_generic' "$scratch/apk-metadata"
-  grep -Eq 'pcat-manager' "$scratch/apk-metadata"
-  grep -Eq 'pcat2-display-mini' "$scratch/apk-metadata"
-  grep -Eq 'pre-install:' "$scratch/apk-metadata"
-  grep -Eq 'pre-upgrade:' "$scratch/apk-metadata"
-  grep -FRq 'ariaboard,photonicat2' build_dir/target-*/luci-app-photonicat2*/apk-aarch64_generic/luci-app-photonicat2/preinst
-fi
-cp "$package" "$output/"
+  if [[ $format == ipk ]]; then
+    tar -xzf "$package" -O ./control.tar.gz | tar -xz -C "$scratch"
+    grep -Fx 'Architecture: aarch64_generic' "$scratch/control"
+    grep -Fq 'ariaboard,photonicat2' "$scratch/preinst"
+    tar -xzf "$package" -O ./data.tar.gz | tar -xzOf - "$payload_path" > "$scratch/payload"
+  else
+    sdk_apk=staging_dir/host/bin/apk
+    "$sdk_apk" adbdump "$package" > "$scratch/apk-metadata"
+    grep -E 'arch:[[:space:]]+aarch64_generic' "$scratch/apk-metadata"
+    grep -Eq 'pre-install:' "$scratch/apk-metadata"
+    grep -Eq 'pre-upgrade:' "$scratch/apk-metadata"
+    grep -FRq 'ariaboard,photonicat2' build_dir/target-*/"$name"*/apk-aarch64_generic/"$name"/preinst
+    cp "staging_dir"/target-*/root-rockchip/"${payload_path#./}" "$scratch/payload"
+  fi
+  if [[ $name == luci-app-photonicat2 ]]; then
+    grep -Fq 'go_get_status.json' "$scratch/payload"
+    for dependency in pcat-manager pcat2-display-mini; do
+      if [[ $format == ipk ]]; then
+        grep '^Depends:' "$scratch/control" | grep -q "$dependency"
+      else
+        grep -Fq "$dependency" "$scratch/apk-metadata"
+      fi
+    done
+  else
+    readelf -h "$scratch/payload" > "$scratch/elf-header"
+    grep -Eq 'Machine:[[:space:]]+AArch64' "$scratch/elf-header"
+  fi
+  cp "$package" "$output/"
+done

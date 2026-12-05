@@ -1,0 +1,179 @@
+--- a/processData.go
++++ b/processData.go
+@@ -269,24 +269,6 @@
+ 		globalData.Store("BatteryCharging", battChargingStatus)
+ 	}
+ 
+-	//if charging status change, we trigger lastActivity
+-	if battChargingStatus != lastChargingStatus {
+-		log.Println("Battery charging status changed to: ", battChargingStatus)
+-		if idleState == STATE_ACTIVE {
+-			lastActivity = time.Now().Add(-fadeInDur) //reset lastActivity for screen to stay on, - fadeInDur to send state to active
+-		} else {
+-			lastActivity = time.Now() //bring back screen with some fade in
+-		}
+-		lastChargingStatus = battChargingStatus
+-
+-		log.Printf("idleTimeout: %v", idleTimeout)
+-	}
+-	if battChargingStatus {
+-		idleTimeout = time.Duration(cfg.ScreenDimmerTimeOnDCSeconds) * time.Second
+-	} else {
+-		idleTimeout = time.Duration(cfg.ScreenDimmerTimeOnBatterySeconds) * time.Second
+-	}
+-
+ 	// Battery/DC volts and wattage are drawn on page 0 too, so sample them at
+ 	// this collector's page-0 cadence (2 Hz visible, 1/min otherwise) instead
+ 	// of collectLinuxData's cpu-bars-page cadence, which left the page-0 row
+--- a/utils.go
++++ b/utils.go
+@@ -571,8 +571,13 @@
+ 	defer ticker.Stop()
+ 
+ 	prevState := STATE_UNKNOWN
+-
+-	for range ticker.C {
++	var nextPowerRead time.Time
++
++	for now := range ticker.C {
++		if !now.Before(nextPowerRead) {
++			refreshManagedDimmer(now)
++			nextPowerRead = now.Add(time.Second)
++		}
+ 		// 1) Movement/keypress detection
+ 		utilCovMovementKick()
+ 
+@@ -655,6 +660,9 @@
+ // Extracted from idleDimmer so the state machine is testable; it clears
+ // swippingScreen exactly where the inline switch did.
+ func utilCovIdleStateFor(idle time.Duration) int {
++	lastActivityMu.Lock()
++	timeout := idleTimeout
++	lastActivityMu.Unlock()
+ 	switch {
+ 	case !weAreRunning():
+ 		return STATE_OFF
+@@ -663,10 +671,10 @@
+ 			return STATE_ACTIVE
+ 		}
+ 		return STATE_FADE_IN
+-	case idle < idleTimeout:
++	case idle < timeout:
+ 		swippingScreen = false
+ 		return STATE_ACTIVE
+-	case idle < idleTimeout+fadeDuration:
++	case idle < timeout+fadeDuration:
+ 		return STATE_FADE_OUT
+ 	default:
+ 		return STATE_IDLE
+--- a/main.go
++++ b/main.go
+@@ -172,7 +172,6 @@
+ 	idleTimeout  = DEFAULT_IDLE_TIMEOUT
+ 
+ 	idleState          = STATE_ACTIVE
+-	lastChargingStatus = false
+ 	battChargingStatus = false
+ 	battSOC            = 0
+ 
+@@ -1102,6 +1101,10 @@
+ 	prepareMainLoop()
+ 
+ 	wg.Wait()
++	// The user starts seeing the normal pages after the welcome animation.
++	lastActivityMu.Lock()
++	lastActivity = time.Now()
++	lastActivityMu.Unlock()
+ 
+ 	// Use optimized main loop if buffer manager is initialized
+ 	if bufferManager != nil {
+--- a/httpServer.go
++++ b/httpServer.go
+@@ -537,7 +537,18 @@
+ }
+ 
+ func getStatus(c *fiber.Ctx) error {
+-	return c.JSON(fiber.Map{"status": "ok"})
++	power, timeout := managedDimmerStatus()
++	brightness := getEffectiveMaxBrightness()
++	configMutex.RLock()
++	defer configMutex.RUnlock()
++	return c.JSON(fiber.Map{
++		"status": "ok", "max_brightness": brightness,
++		"dimmer": fiber.Map{
++			"power": power, "activeSeconds": timeout,
++			"batterySeconds": cfg.ScreenDimmerTimeOnBatterySeconds,
++			"dcSeconds": cfg.ScreenDimmerTimeOnDCSeconds,
++		},
++	})
+ }
+ 
+ // POST /api/v1/go_poweroff?confirm=yes — shut the device down via the PMU.
+--- a/processDataCov_test.go
++++ b/processDataCov_test.go
+@@ -110,14 +110,14 @@
+ // by collectBatteryData.
+ func pdCovSaveBatteryGlobals(t *testing.T) {
+ 	t.Helper()
+-	soc, chg, last := battSOC, battChargingStatus, lastChargingStatus
++	soc, chg := battSOC, battChargingStatus
+ 	it, is := idleTimeout, idleState
+ 	dc, batt := cfg.ScreenDimmerTimeOnDCSeconds, cfg.ScreenDimmerTimeOnBatterySeconds
+ 	lastActivityMu.Lock()
+ 	la := lastActivity
+ 	lastActivityMu.Unlock()
+ 	t.Cleanup(func() {
+-		battSOC, battChargingStatus, lastChargingStatus = soc, chg, last
++		battSOC, battChargingStatus = soc, chg
+ 		idleTimeout, idleState = it, is
+ 		cfg.ScreenDimmerTimeOnDCSeconds, cfg.ScreenDimmerTimeOnBatterySeconds = dc, batt
+ 		lastActivityMu.Lock()
+--- a/processDataCov2_test.go
++++ b/processDataCov2_test.go
+@@ -824,7 +824,6 @@
+ 
+ 	globalData.Store("RemainingTimeFromWeb", true)
+ 	globalData.Store("RemainingTime", "2:05")
+-	lastChargingStatus = false
+ 	idleState = STATE_ACTIVE
+ 	cfg.ScreenDimmerTimeOnDCSeconds = 123
+ 	cfg.ScreenDimmerTimeOnBatterySeconds = 45
+@@ -836,12 +835,6 @@
+ 	}
+ 	if v := pdCovLoad("BatteryCharging"); v != true {
+ 		t.Errorf("BatteryCharging = %v, want true", v)
+-	}
+-	if idleTimeout != 123*time.Second {
+-		t.Errorf("idleTimeout = %v, want 123s (DC)", idleTimeout)
+-	}
+-	if !lastChargingStatus {
+-		t.Error("lastChargingStatus not updated on transition")
+ 	}
+ 	if v := pdCovLoad("RemainingTime"); v != "2:05" {
+ 		t.Errorf("web-provided RemainingTime clobbered: %v", v)
+@@ -864,7 +857,6 @@
+ 	pdCovSetStr(t, &pdCovChargerVoltagePath, missing+"/voltage_now")
+ 
+ 	globalData.Store("RemainingTimeFromWeb", false)
+-	lastChargingStatus = true // transition (charging -> not), non-active screen
+ 	idleState = STATE_IDLE
+ 	cfg.ScreenDimmerTimeOnBatterySeconds = 45
+ 
+@@ -875,9 +867,6 @@
+ 	}
+ 	if v := pdCovLoad("BatteryCharging"); v != false {
+ 		t.Errorf("BatteryCharging = %v, want false", v)
+-	}
+-	if idleTimeout != 45*time.Second {
+-		t.Errorf("idleTimeout = %v, want 45s (battery)", idleTimeout)
+ 	}
+ 	if v := pdCovLoad("RemainingTime"); v != "" {
+ 		t.Errorf("RemainingTime = %v, want blank slot", v)
+@@ -907,7 +896,6 @@
+ 		pdCovWriteFile(t, t.TempDir(), "voltage_now", "12000000\n"))
+ 
+ 	globalData.Store("RemainingTimeFromWeb", false)
+-	lastChargingStatus = false // no transition branch this time
+ 	cfg.ScreenDimmerTimeOnBatterySeconds = 45
+ 
+ 	collectBatteryData()

@@ -1,0 +1,19 @@
+--- a/utils.go
++++ b/utils.go
+@@ -851,6 +851,8 @@
+ 		return fmt.Errorf("screen_min_brightness (%d) cannot exceed screen_max_brightness (%d)",
+ 			cfg.ScreenMinBrightness, cfg.ScreenMaxBrightness)
+ 	}
++	applyManagedDisplaySettings(&cfg)
++
+ 	/*
+ 	   for name, site := range map[string]string{"ping_site0": cfg.PingSite0, "ping_site1": cfg.PingSite1} {
+ 	       if site != "" {
+@@ -1009,6 +1011,7 @@
+ 	if err := mergeConfigs(); err != nil {
+ 		log.Printf("MERGE CFG failed: %v — falling back to package default only", err)
+ 		cfg = dftCfg
++		applyManagedDisplaySettings(&cfg)
+ 	} else {
+ 		log.Println("MERGE CFG: SUCCESS (user overrides on top of package default)")
+ 	}

@@ -1,0 +1,62 @@
+--- a/httpServer.go
++++ b/httpServer.go
+@@ -76,6 +76,7 @@
+ 	// send — zero cost when nobody is watching (webFrameDemandUntil expired).
+ 	webSnapMu            sync.RWMutex
+ 	webSnapshot          *image.RGBA // last complete full-LCD image
++	webSnapshotAt        time.Time
+ 	webSnapCompose       *image.RGBA // scratch used only on the render thread
+ 	webFrameDemandMu     sync.Mutex
+ 	webFrameDemandUntil  time.Time
+@@ -156,12 +157,17 @@
+ 		webSnapshot = image.NewRGBA(image.Rect(0, 0, PCAT2_LCD_WIDTH, PCAT2_LCD_HEIGHT))
+ 	}
+ 	copy(webSnapshot.Pix, webSnapCompose.Pix)
++	webSnapshotAt = time.Now()
+ 	webSnapMu.Unlock()
+ }
+ 
+ func serveFrame(c *fiber.Ctx) error {
+ 	// Tell the render loop we want snapshots; it will publish after the next
+ 	// complete frame(s) with no work when demand expires.
++	var requestedAt time.Time
++	if c.Query("fresh") == "1" {
++		requestedAt = time.Now()
++	}
+ 	noteWebFrameDemand()
+ 
+ 	// Wait briefly for a complete snapshot if none yet (first open of /screen).
+@@ -171,7 +177,9 @@
+ 	deadline := time.Now().Add(500 * time.Millisecond)
+ 	for {
+ 		webSnapMu.RLock()
+-		if webSnapshot != nil && len(webSnapshot.Pix) > 0 {
++		timedOut := time.Now().After(deadline)
++		if webSnapshot != nil && len(webSnapshot.Pix) > 0 &&
++			(requestedAt.IsZero() || webSnapshotAt.After(requestedAt) || timedOut) {
+ 			// Copy under RLock so encode never races a publish, then unlock
+ 			// before the (slow) PNG encode.
+ 			snapPix = make([]byte, len(webSnapshot.Pix))
+@@ -182,7 +190,7 @@
+ 			break
+ 		}
+ 		webSnapMu.RUnlock()
+-		if time.Now().After(deadline) {
++		if timedOut {
+ 			return c.Status(fiber.StatusServiceUnavailable).SendString("No complete frame available yet")
+ 		}
+ 		time.Sleep(25 * time.Millisecond)
+--- a/main.go
++++ b/main.go
+@@ -1202,6 +1202,11 @@
+ 	}
+ 
+ 	for weAreRunning() {
++		// A static or sleeping page may skip SPI draws. The cached regions
++		// still represent the screen and can satisfy a fresh preview request.
++		if webFrameDemanded() {
++			tryPublishWebSnapshot()
++		}
+ 		if middleFrames%300 == 0 { // Log less frequently
+ 			log.Println("showsms:", cfg.ShowSms, "totalPages:", totalNumPages, "cfgPages:", cfgNumPages)
+ 		}
