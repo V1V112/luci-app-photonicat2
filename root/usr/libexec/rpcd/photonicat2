@@ -1,7 +1,7 @@
 #!/usr/bin/lua
 
 if arg[1] == 'list' then
-	print([[{"status":{},"service":{"name":"","action":""},"charge_limit":{"limit":0},"display_settings":{"brightness":"","sms":"","batterySeconds":"","dcSeconds":""},"next_page":{}}]])
+	print([[{"status":{},"service":{"name":"","action":""},"charge_limit":{"limit":0},"display_settings":{"brightness":"","sms":"","batterySeconds":"","dcSeconds":"","minBrightness":"","smsLimit":"","pingSite0":"","pingType0":"","pingSite1":"","pingType1":"","theme":""},"next_page":{},"display_preview":{}}]])
 	return
 end
 
@@ -13,6 +13,27 @@ local uci = require 'uci'
 local services = { manager = 'pcat-manager', display = 'pcat2-display-mini' }
 local enabledValues = { ['1'] = true, ['true'] = true, yes = true, on = true, enabled = true }
 local backlightPath = '/sys/class/backlight/backlight/'
+local managedSettingsPath = '/usr/share/pcat2_mini_display/managed-settings-v2'
+local maxPreviewBytes = 172 * 320 * 4 + 4096
+local themeNames = { mono_classic = true, neon_cyber = true, aurora = true, sunset_synth = true }
+local pingModes = { icmp = true, tcp = true, http = true, https = true }
+
+local advancedOptions = {
+	{ field = 'minBrightness', option = 'min_brightness' },
+	{ field = 'smsLimit', option = 'sms_limit' },
+	{ field = 'pingSite0', option = 'ping_site0' },
+	{ field = 'pingType0', option = 'ping_type0' },
+	{ field = 'pingSite1', option = 'ping_site1' },
+	{ field = 'pingType1', option = 'ping_type1' },
+	{ field = 'theme', option = 'color_theme' }
+}
+
+local function managedSettingsAvailable()
+	local file = io.open(managedSettingsPath, 'r')
+	if not file then return false end
+	file:close()
+	return true
+end
 
 local function failure(message, detail)
 	if detail then
@@ -81,16 +102,31 @@ end
 
 local displayURLs = {
 	brightness = '/api/v1/go_get_max_backlight',
-	nextPage = '/api/v1/go_changePage'
+	nextPage = '/api/v1/go_changePage',
+	preview = '/api/v1/go_frame.png'
 }
 
-local function displayCall(operation)
-	local pipe = io.popen("/usr/bin/curl -fsS --noproxy '*' --max-time 2 http://127.0.0.1:8081" .. displayURLs[operation] .. ' 2>/dev/null', 'r')
+local function readDisplay(operation, limit)
+	local pipe = io.popen("/usr/bin/curl -fsS --noproxy '*' --max-time 2 --max-filesize " ..
+		limit .. " http://127.0.0.1:8081" .. displayURLs[operation] .. ' 2>/dev/null', 'r')
 	if not pipe then return nil end
-	local data = pipe:read(4096)
+	local data = pipe:read(limit + 1)
 	pipe:close()
+	if data and #data <= limit then return data end
+end
+
+local function displayCall(operation)
+	local data = readDisplay(operation, 4096)
 	local reply = data and json.parse(data)
 	if type(reply) == 'table' then return reply end
+end
+
+local function displayPreview()
+	local data = readDisplay('preview', maxPreviewBytes)
+	if not data or data:sub(1, 8) ~= '\137PNG\r\n\26\n' or data:sub(-8) ~= 'IEND\174B\096\130' then
+		return failure('display_unavailable')
+	end
+	return { ok = true, png = nixio.bin.b64encode(data) }
 end
 
 local function readBacklight(attribute)
@@ -113,6 +149,10 @@ local function status(_, cursor, conn)
 		backlight = readBacklight('brightness'),
 		backlightMax = readBacklight('max_brightness')
 	}
+	display.managedSettings = managedSettingsAvailable()
+	for _, setting in ipairs(advancedOptions) do
+		display[setting.field] = cursor:get(services.display, 'main', setting.option) or ''
+	end
 	local power = {}
 	if manager.running then
 		local report = pmu('pmu-status')
@@ -177,6 +217,22 @@ local function validDimmerTime(value)
 	return seconds >= 1 and seconds <= 2147483647
 end
 
+local function validOptionalInteger(value, minimum, maximum)
+	if value == nil or value == '' then return true end
+	if type(value) ~= 'string' or not value:match('^%d+$') then return false end
+	local number = tonumber(value)
+	return number >= minimum and number <= maximum
+end
+
+local function validChoice(value, choices)
+	return value == nil or value == '' or (type(value) == 'string' and choices[value] == true)
+end
+
+local function validPingSite(value)
+	return value == nil or value == '' or (type(value) == 'string' and #value <= 255 and
+		not value:find("[%s%c]") and not value:match('^%-'))
+end
+
 local function setDisplaySettings(data, cursor, conn)
 	local brightness, sms = data.brightness, data.sms
 	if type(brightness) ~= 'string' or (brightness ~= '' and
@@ -188,6 +244,23 @@ local function setDisplaySettings(data, cursor, conn)
 		return failure('invalid_dimmer_time')
 	end
 
+	if not validOptionalInteger(data.minBrightness, 0, 100) or
+		(tonumber(data.minBrightness) and tonumber(brightness) and tonumber(data.minBrightness) > tonumber(brightness)) then
+		return failure('invalid_min_brightness')
+	end
+	if not validOptionalInteger(data.smsLimit, 1, 100) then return failure('invalid_sms_limit') end
+	if not validPingSite(data.pingSite0) or not validPingSite(data.pingSite1) or
+		not validChoice(data.pingType0, pingModes) or not validChoice(data.pingType1, pingModes) then
+		return failure('invalid_ping')
+	end
+	if not validChoice(data.theme, themeNames) then return failure('invalid_theme') end
+	local supportsAdvanced = managedSettingsAvailable()
+	if not supportsAdvanced then
+		for _, setting in ipairs(advancedOptions) do
+			if data[setting.field] and data[setting.field] ~= '' then return failure('display_update_required') end
+		end
+	end
+
 	local name = services.display
 	local function saveOption(option, value)
 		if value == nil then return true end
@@ -196,9 +269,17 @@ local function setDisplaySettings(data, cursor, conn)
 	end
 	if not saveOption('max_brightness', brightness) or not saveOption('show_sms', sms) or
 		not saveOption('dimmer_time_on_battery', data.batterySeconds) or
-		not saveOption('dimmer_time_on_dc', data.dcSeconds) or not cursor:commit(name) then
+		not saveOption('dimmer_time_on_dc', data.dcSeconds) then
 		return failure('config_failed', name .. ' display settings')
 	end
+	if supportsAdvanced then
+		for _, setting in ipairs(advancedOptions) do
+			if not saveOption(setting.option, data[setting.field]) then
+				return failure('config_failed', name .. ' ' .. setting.option)
+			end
+		end
+	end
+	if not cursor:commit(name) then return failure('config_failed', name .. ' display settings') end
 	local isRunning = running(conn, name)
 	if isRunning == nil then return failure('apply_unknown') end
 	if isRunning and not runService(name, 'restart') then return failure('restart_failed', name) end
@@ -215,7 +296,8 @@ local methods = {
 	service = controlService,
 	charge_limit = setChargeLimit,
 	display_settings = setDisplaySettings,
-	next_page = nextPage
+	next_page = nextPage,
+	display_preview = displayPreview
 }
 
 local function dispatch()
@@ -229,6 +311,7 @@ local function dispatch()
 	local input = io.read('*a')
 	local data = (not input or input == '') and {} or json.parse(input)
 	if type(data) ~= 'table' then return failure('invalid_request') end
+	if method == 'display_preview' then return displayPreview() end
 	if method == 'status' then return status(data, uci.cursor(), ubus.connect(nil, 2)) end
 
 	local lock, _, openError = nixio.open('/var/lock/luci-photonicat2.lock', 'a', 'rw-------')

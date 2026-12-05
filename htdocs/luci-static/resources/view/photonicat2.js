@@ -6,12 +6,19 @@
 var status = rpc.declare({ object: 'photonicat2', method: 'status', reject: true });
 var service = rpc.declare({ object: 'photonicat2', method: 'service', params: ['name', 'action'], reject: true });
 var chargeLimit = rpc.declare({ object: 'photonicat2', method: 'charge_limit', params: ['limit'], reject: true });
-var displaySettings = rpc.declare({ object: 'photonicat2', method: 'display_settings', params: ['brightness', 'sms', 'batterySeconds', 'dcSeconds'], reject: true });
+var displaySettings = rpc.declare({ object: 'photonicat2', method: 'display_settings', params: ['brightness', 'sms', 'batterySeconds', 'dcSeconds',
+	'minBrightness', 'smsLimit', 'pingSite0', 'pingType0', 'pingSite1', 'pingType1', 'theme'], reject: true });
 var nextPage = rpc.declare({ object: 'photonicat2', method: 'next_page', reject: true });
+var preview = rpc.declare({ object: 'photonicat2', method: 'display_preview', reject: true });
 var maxDimmerSeconds = 2147483647;
 
 var errors = {
 	invalid_limit: _('充电上限应为 50–100 的整数。'),
+	invalid_min_brightness: _('最低亮度应为 0–100 的整数，且不能超过亮度上限。'),
+	invalid_sms_limit: _('短信条数应为 1–100 的整数。'),
+	invalid_ping: _('探测目标不能包含空格，长度应在 255 字符以内。'),
+	invalid_theme: _('无效的副屏配色。'),
+	display_update_required: _('新增设置需要配套升级副屏服务。'),
 	invalid_brightness: _('亮度上限应为 0–100 的整数。'),
 	invalid_dimmer_time: _('亮屏时间应为 1–2147483647 秒的整数。'),
 	invalid_sms: _('无效的短信页设置。'),
@@ -48,6 +55,17 @@ function entry(id, min, max) {
 	return E('input', { id: id, type: 'number', min: min, max: max, step: 1, style: 'width: 8em' });
 }
 
+function select(id, options) {
+	return E('select', { id: id }, options.map(function(option) {
+		return E('option', { value: option[0] }, option[1]);
+	}));
+}
+
+function invalidNumber(input, min, max) {
+	return input.validity.badInput || (input.value !== '' &&
+		(!/^\d+$/.test(input.value) || Number(input.value) < min || Number(input.value) > max));
+}
+
 return view.extend({
 	handleSave: null,
 	handleSaveApply: null,
@@ -77,10 +95,52 @@ return view.extend({
 			E('option', { value: '1' }, _('显示')),
 			E('option', { value: '0' }, _('隐藏'))
 		]);
+		var minBrightness = entry('pcat2-min-brightness', 0, 100);
+		var smsLimit = entry('pcat2-sms-limit', 1, 100);
+		var inherited = _('使用副屏原配置');
+		var modes = [['', inherited], ['icmp', 'ICMP'], ['tcp', 'TCP'], ['http', 'HTTP'], ['https', 'HTTPS']];
+		var pingSite0 = E('input', { id: 'pcat2-ping-site0', type: 'text', maxlength: 255 });
+		var pingSite1 = E('input', { id: 'pcat2-ping-site1', type: 'text', maxlength: 255 });
+		var pingType0 = select('pcat2-ping-type0', modes);
+		var pingType1 = select('pcat2-ping-type1', modes);
+		var theme = select('pcat2-theme', [
+			['', inherited], ['mono_classic', _('经典黄')], ['neon_cyber', _('霓虹')],
+			['aurora', _('极光')], ['sunset_synth', _('落日')]
+		]);
+		var advanced = { minBrightness: minBrightness, smsLimit: smsLimit, pingSite0: pingSite0,
+			pingType0: pingType0, pingSite1: pingSite1, pingType1: pingType1, theme: theme };
+		var updateRequired = E('p', { 'class': 'cbi-value-description', hidden: true }, errors.display_update_required);
+		var previewImage = E('img', { alt: _('副屏当前画面'), width: 172, height: 320, hidden: true,
+			style: 'display: none; vertical-align: top; max-width: 100%' });
+		var previewNotice = E('span', { role: 'status', 'aria-live': 'polite' });
+		var previewPending = false;
+		var previewButton = E('button', { type: 'button', 'class': 'btn cbi-button', disabled: true, click: function() {
+			if (!state || !state.display.running || busy || previewPending) return;
+			previewPending = true;
+			previewNotice.textContent = _('正在读取画面…');
+			setControls();
+			return preview().then(check).then(function(report) {
+				if (typeof report.png !== 'string') throw new Error(errors.display_unavailable);
+				previewImage.src = 'data:image/png;base64,' + report.png;
+				previewImage.hidden = false;
+				previewImage.style.display = 'inline-block';
+				previewNotice.textContent = '';
+			}).catch(function(err) {
+				previewNotice.textContent = err.message;
+			}).finally(function() {
+				previewPending = false;
+				setControls();
+			});
+		} }, _('刷新预览'));
 		limit.addEventListener('input', function() { edited.power = true; });
 		displayInputs.forEach(function(input) {
 			input.placeholder = _('留空使用副屏原配置');
 			input.addEventListener('input', function() { edited.display = true; });
+		});
+		Object.values(advanced).forEach(function(input) {
+			input.placeholder = inherited;
+			input.addEventListener('input', function() { edited.display = true; });
+			input.addEventListener('change', function() { edited.display = true; });
 		});
 		sms.addEventListener('change', function() { edited.display = true; });
 
@@ -90,6 +150,16 @@ return view.extend({
 			});
 			limit.disabled = busy || !editable || !state || !state.manager.running;
 			displayInputs.concat(sms).forEach(function(input) { input.disabled = busy || !editable || !state; });
+			Object.values(advanced).forEach(function(input) {
+				input.disabled = busy || !editable || !state || !state.display.managedSettings;
+			});
+			updateRequired.hidden = !state || state.display.managedSettings === true;
+			previewButton.disabled = busy || previewPending || !state || !state.display.running;
+			if (state && state.display.running === false) {
+				previewImage.removeAttribute('src');
+				previewImage.style.display = 'none';
+				previewImage.hidden = true;
+			}
 		}
 
 		function description(item) {
@@ -132,6 +202,9 @@ return view.extend({
 					sms.value = report.display.sms || '';
 					batterySeconds.value = report.display.batterySeconds || '';
 					dcSeconds.value = report.display.dcSeconds || '';
+					Object.keys(advanced).forEach(function(name) {
+						advanced[name].value = report.display[name] || '';
+					});
 				}
 				if (!busy && notice.dataset.readError === '1') {
 					delete notice.dataset.readError;
@@ -191,15 +264,20 @@ return view.extend({
 			return chargeLimit(number);
 		}, _('已向电源管理器提交，当前上限以随后读数为准。'), 'power');
 		var displayButton = button(_('保存副屏设置'), function() { return true; }, function() {
-			if (brightness.validity.badInput || (brightness.value !== '' &&
-				(!/^\d{1,3}$/.test(brightness.value) || Number(brightness.value) > 100)))
-				throw new Error(errors.invalid_brightness);
-			[batterySeconds, dcSeconds].forEach(function(input) {
-			if (input.validity.badInput || (input.value !== '' &&
-				(!/^\d+$/.test(input.value) || Number(input.value) < 1 || Number(input.value) > maxDimmerSeconds)))
-					throw new Error(errors.invalid_dimmer_time);
-			});
-			return displaySettings(brightness.value, sms.value, batterySeconds.value, dcSeconds.value);
+			if (invalidNumber(brightness, 0, 100)) throw new Error(errors.invalid_brightness);
+			if (invalidNumber(batterySeconds, 1, maxDimmerSeconds) || invalidNumber(dcSeconds, 1, maxDimmerSeconds))
+				throw new Error(errors.invalid_dimmer_time);
+
+			var values = [brightness.value, sms.value, batterySeconds.value, dcSeconds.value];
+			if (state.display.managedSettings) {
+				if (invalidNumber(minBrightness, 0, 100) ||
+					(minBrightness.value !== '' && brightness.value !== '' && Number(minBrightness.value) > Number(brightness.value)))
+					throw new Error(errors.invalid_min_brightness);
+				if (invalidNumber(smsLimit, 1, 100)) throw new Error(errors.invalid_sms_limit);
+				values.push(minBrightness.value, smsLimit.value,
+					pingSite0.value.trim(), pingType0.value, pingSite1.value.trim(), pingType1.value, theme.value);
+			}
+			return displaySettings.apply(null, values);
 		}, _('副屏设置已保存。'), 'display');
 		var pageButton = button(_('下一页'), function(report) { return report.display.running; }, nextPage, _('已发送翻页指令。'));
 
@@ -223,10 +301,17 @@ return view.extend({
 				row(_('当前背光'), actualBrightness),
 				row(_('当前亮度上限'), effectiveBrightness),
 				row(_('亮度上限（%）'), brightness, brightness.id),
+				row(_('最低亮度（%）'), minBrightness, minBrightness.id),
 				row(_('电池供电亮屏时间（秒）'), batterySeconds, batterySeconds.id),
 				row(_('外接电源亮屏时间（秒）'), dcSeconds, dcSeconds.id),
 				row(_('短信页'), sms, sms.id),
+				row(_('短信条数'), smsLimit, smsLimit.id),
+				row(_('探测站点 1'), [pingSite0, ' ', pingType0], pingSite0.id),
+				row(_('探测站点 2'), [pingSite1, ' ', pingType1], pingSite1.id),
+				row(_('副屏配色'), theme, theme.id),
 				row(_('操作'), [displayButton, ' ', pageButton]),
+				updateRequired,
+				row(_('副屏预览'), [previewButton, ' ', previewNotice, E('div', {}, previewImage)]),
 				E('p', { 'class': 'cbi-value-description' }, _('达到亮屏时间后背光会逐渐变暗，最低亮度为 0 时会熄屏。保存设置会重启正在运行的副屏。'))
 			])
 		]);
