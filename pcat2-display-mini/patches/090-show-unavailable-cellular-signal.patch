@@ -1,0 +1,75 @@
+--- a/draw.go
++++ b/draw.go
+@@ -2364,7 +2364,7 @@
+ 
+ // isCellular reports whether a top-bar networkStr denotes a mobile uplink —
+ // "5"/"4"/"3" for a known generation, "c" when the modem is the egress but its
+-// generation is unknown. All of them draw signal bars.
++// generation is unknown.
+ func isCellular(networkStr string) bool {
+ 	switch networkStr {
+ 	case "5", "4", "3", "c":
+@@ -2421,19 +2421,23 @@
+ 		// than falsely claiming ethernet.
+ 		networkStr = ""
+ 	}
+-	signalStrength := 0.43
+-	// Resolve the cellular signal level for the cache key so the bar refreshes
+-	// when it changes. (WiFi-as-WAN draws a static icon, so it needs no level.)
++	signalStrength := 43
++	signalUnavailable := false
+ 	if isCellular(networkStr) {
+-		if v, ok := globalData.Load("ModemSignalStrength"); ok {
+-			if vi, ok := v.(int); ok {
+-				signalStrength = float64(vi) / 100.0
+-			}
+-		}
++		value, _ := globalData.Load("ModemSignalStrength")
++		if strength, ok := value.(int); ok {
++			signalStrength = strength
++		} else {
++			signalUnavailable = useMT5700M()
++		}
++	}
++	signalKey := strconv.Itoa(signalStrength)
++	if signalUnavailable {
++		signalKey = "--"
+ 	}
+ 	// configVersion joins the key for the same reason as the footer: a theme
+ 	// change must repaint now, not whenever the clock minute happens to roll.
+-	magicStr := timeStr + " " + strconv.Itoa(int(signalStrength*100)) + " " + networkStr + " " +
++	magicStr := timeStr + " " + signalKey + " " + networkStr + " " +
+ 		strconv.Itoa(int(battSOC)) + " " + strconv.FormatBool(battChargingStatus) + " " +
+ 		strconv.Itoa(configVersion)
+ 
+@@ -2479,19 +2483,17 @@
+ 		}
+ 		copyImageToImageAt(frame, wifi, x0+80, y0+2)
+ 	}else if isCellular(networkStr) {
+-		// signalStrength was already resolved above from ModemSignalStrength.
+-		//draw signal strength
+-		// "c" means cellular of unknown generation — draw the bars alone.
+-		genStr := networkStr
+-		if genStr == "c" {
+-			genStr = ""
+-		}
+-		if fiveGonTop {
+-			drawSignalStrength(frame, x0+80, y0, signalStrength)
+-			drawText(frame, genStr, x0+78, y0-6, faceTiny, PCAT_WHITE, false)
+-		}else{
+-			drawSignalStrength(frame, x0+70, y0, signalStrength)
+-			drawText(frame, genStr, x0+94, y0-3, faceTiny, PCAT_WHITE, false)
++		signalX, generationX, generationY := x0+80, x0+78, y0-6
++		if !fiveGonTop {
++			signalX, generationX, generationY = x0+70, x0+94, y0-3
++		}
++		if signalUnavailable {
++			drawText(frame, "--", signalX+11, y0+5, faceTiny, PCAT_WHITE, true)
++		} else {
++			drawSignalStrength(frame, signalX, y0, float64(signalStrength)/100)
++		}
++		if networkStr != "c" {
++			drawText(frame, networkStr, generationX, generationY, faceTiny, PCAT_WHITE, false)
+ 		}
+ 	}else if networkStr == "u"{
+ 		nolink, _, _, err := loadImage(assetsPrefix+"/assets/svg/nolink.svg")

@@ -73,6 +73,7 @@ dc_active=1
 }
 
 func TestMT5700MTopBarSignal(t *testing.T) {
+	t.Setenv("PCAT2_MODEM_SOURCE", "mt5700m")
 	drawCovSetup(t)
 	drawCovSaveSendState(t)
 	restoreDisplayValues(t)
@@ -96,13 +97,34 @@ func TestMT5700MTopBarSignal(t *testing.T) {
 			checkDisplayValue(t, "CellGeneration", tc.generation)
 
 			bounds := image.Rect(0, 0, PCAT2_LCD_WIDTH, PCAT2_TOP_BAR_HEIGHT)
-			weak, strong := image.NewRGBA(bounds), image.NewRGBA(bounds)
+			weak, unavailable := image.NewRGBA(bounds), image.NewRGBA(bounds)
+			recovered, strong := image.NewRGBA(bounds), image.NewRGBA(bounds)
+			var sample string
+			pmuCovSwap(t, &pdCovExecOutput, func(_ string, _ ...string) ([]byte, error) {
+				return []byte(sample), nil
+			})
 			cacheTopBarStr = ""
-			globalData.Store("ModemSignalStrength", 0)
+			sample = "rsrp=-141\n"
+			collectMT5700MSignal()
+			checkDisplayValue(t, "ModemSignalStrength", 0)
 			if !renderTopBar(weak) {
 				t.Fatal("failed to render the top bar")
 			}
-			globalData.Store("ModemSignalStrength", 100)
+			sample = "sysmode=LTE\n"
+			collectMT5700MSignal()
+			checkDisplayValue(t, "ModemSignalStrength", nil)
+			checkDisplayValue(t, "CellGeneration", tc.generation)
+			if !renderTopBar(unavailable) || bytes.Equal(weak.Pix, unavailable.Pix) {
+				t.Fatal("unavailable signal should look different from a valid zero-bar reading")
+			}
+			sample = "rsrp=-141\n"
+			collectMT5700MSignal()
+			if !renderTopBar(recovered) || !bytes.Equal(weak.Pix, recovered.Pix) {
+				t.Fatal("the original signal bars should return when the reading recovers")
+			}
+			sample = "rsrp=-80\n"
+			collectMT5700MSignal()
+			checkDisplayValue(t, "ModemSignalStrength", 100)
 			if !renderTopBar(strong) || bytes.Equal(weak.Pix, strong.Pix) {
 				t.Fatal("the top bar did not draw the change in cellular signal strength")
 			}

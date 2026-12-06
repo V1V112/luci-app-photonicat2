@@ -128,11 +128,13 @@ func publishMT5700MStatus(status map[string]string) {
 func collectMT5700MSignal() {
 	raw, err := secureExecCommand("/usr/sbin/mt5700m-read", "signal")
 	rsrp, parseErr := strconv.Atoi(parseMT5700MFields(raw)["rsrp"])
-	strength := 0
-	if err == nil && parseErr == nil {
-		// Same RSRP scale as the MT5700M LuCI overview.
-		strength = min(100, max(0, (rsrp+120)*5/2))
+	// mt5700m-at reports HCSQ measurements in the range -141 to -44 dBm.
+	if err != nil || parseErr != nil || rsrp < -141 || rsrp > -44 {
+		globalData.Delete("ModemSignalStrength")
+		return
 	}
+	// Same RSRP scale as the MT5700M LuCI overview.
+	strength := min(100, max(0, (rsrp+120)*5/2))
 	globalData.Store("ModemSignalStrength", strength)
 }
 
