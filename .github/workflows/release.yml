@@ -104,6 +104,13 @@ jobs:
           version="${TAG#v}"
           compgen -G "./luci-app-photonicat2_${version}-r*_aarch64_generic.ipk" >/dev/null
           compgen -G "./luci-app-photonicat2-${version}-r*.apk" >/dev/null
+          # GitHub replaces tildes in uploaded asset filenames with dots.
+          for package in ./*.ipk ./*.apk; do
+            release_name="${package//~/.}"
+            if [[ $package != "$release_name" ]]; then
+              mv -- "$package" "$release_name"
+            fi
+          done
           sha256sum ./*.ipk ./*.apk > SHA256SUMS
           if [[ $REF_TYPE == tag ]]; then
             ref=(--verify-tag)
