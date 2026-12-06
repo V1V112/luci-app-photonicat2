@@ -96,9 +96,10 @@ func publishMT5700MStatus(status map[string]string) {
 		model = status["product_name"]
 	}
 	mode := mt5700mRadioMode(status)
+	generation, _, _ := strings.Cut(mode, " ")
 	bands := mt5700mBands(status)
 	globalData.Store("MT5700MMode", mode)
-	globalData.Store("CellGeneration", strings.SplitN(mode, " ", 2)[0])
+	globalData.Store("CellGeneration", cellGeneration(generation, ""))
 	globalData.Store("ModemNetworkInfo", strings.TrimSpace(mode+" "+bands))
 	for key, field := range map[string]string{
 		"ModemModel": model, "ModemFirmwareVer": status["revision"],

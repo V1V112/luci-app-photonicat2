@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"errors"
+	"image"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,7 +52,7 @@ dc_active=1
 	publishMT5700MStatus(status)
 	for key, value := range map[string]any{
 		"ModemValid": true, "ModemModel": "MT5700M-CN", "ISPName": "CHN-UNiCOM",
-		"SimState": "Yes", "CellGeneration": "5G", "ModemNetworkInfo": "5G NSA B3+n78",
+		"SimState": "Yes", "CellGeneration": "5", "ModemNetworkInfo": "5G NSA B3+n78",
 	} {
 		checkDisplayValue(t, key, value)
 	}
@@ -68,6 +70,44 @@ dc_active=1
 	publishMT5700MStatus(map[string]string{"connected": "0"})
 	checkDisplayValue(t, "ModemValid", false)
 	checkDisplayValue(t, "ModemModel", nil)
+}
+
+func TestMT5700MTopBarSignal(t *testing.T) {
+	drawCovSetup(t)
+	drawCovSaveSendState(t)
+	restoreDisplayValues(t)
+	globalData.Store("ActiveEgress", "mobile")
+	oldLoc := displayLoc.Load()
+	displayLoc.Store(nil) // Keep the clock text fixed between frames.
+	t.Cleanup(func() { displayLoc.Store(oldLoc) })
+
+	cases := []struct {
+		name       string
+		status     map[string]string
+		generation string
+	}{
+		{"LTE", map[string]string{"connected": "1", "sysmode": "LTE"}, "4"},
+		{"5G SA", map[string]string{"connected": "1", "sysmode": "NR-5GC"}, "5"},
+		{"5G NSA", map[string]string{"connected": "1", "sysmode": "LTE", "dc_active": "1", "ca_mode": "EN-DC"}, "5"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			publishMT5700MStatus(tc.status)
+			checkDisplayValue(t, "CellGeneration", tc.generation)
+
+			bounds := image.Rect(0, 0, PCAT2_LCD_WIDTH, PCAT2_TOP_BAR_HEIGHT)
+			weak, strong := image.NewRGBA(bounds), image.NewRGBA(bounds)
+			cacheTopBarStr = ""
+			globalData.Store("ModemSignalStrength", 0)
+			if !renderTopBar(weak) {
+				t.Fatal("failed to render the top bar")
+			}
+			globalData.Store("ModemSignalStrength", 100)
+			if !renderTopBar(strong) || bytes.Equal(weak.Pix, strong.Pix) {
+				t.Fatal("the top bar did not draw the change in cellular signal strength")
+			}
+		})
+	}
 }
 
 func TestMT5700MTrafficCalendar(t *testing.T) {
