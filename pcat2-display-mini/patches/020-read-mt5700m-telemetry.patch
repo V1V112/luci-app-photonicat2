@@ -6,7 +6,7 @@
  	})
 -	startPageSensitiveCollector(currentPage0Interval, page0Reschedule[2], nil, getInfoFromPcatWeb)
 +	if useMT5700M() {
-+		startPageSensitiveCollector(func() time.Duration { return 15 * time.Second }, nil, nil, collectMT5700MLocalData)
++		startPageSensitiveCollector(func() time.Duration { return mt5700mSignalInterval }, nil, nil, collectMT5700MLocalData)
 +		startPageSensitiveCollector(func() time.Duration { return 2 * time.Minute }, nil, nil, collectMT5700MStatus)
 +	} else {
 +		startPageSensitiveCollector(currentPage0Interval, page0Reschedule[2], nil, getInfoFromPcatWeb)

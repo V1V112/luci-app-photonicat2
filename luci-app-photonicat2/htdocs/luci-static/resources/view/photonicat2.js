@@ -87,6 +87,8 @@ return view.extend({
 		var effectiveBrightness = E('span');
 		var actualBrightness = E('span');
 		var activeDimmer = E('span', {}, '—');
+		var cellularSignal = E('span', {}, '—');
+		var signalSources = { nr: 'NR', lte: 'LTE', lte_anchor: _('LTE 锚点') };
 		var limit = entry('pcat2-charge-limit', 50, 100);
 		var brightness = entry('pcat2-max-brightness', 0, 100);
 		var batterySeconds = entry('pcat2-battery-seconds', 1, maxDimmerSeconds);
@@ -204,6 +206,10 @@ return view.extend({
 				temperature.textContent = value(power.temperature, ' °C');
 				currentLimit.textContent = value(power.limit, '%');
 				updateBacklight(report.display);
+				var signal = report.display.cellularSignal;
+				cellularSignal.textContent = signal && signalSources[signal.source] ?
+					signalSources[signal.source] + ' · ' + value(signal.rsrp, ' dBm') +
+					(signal.held ? ' · ' + _('短暂保留') : '') : '—';
 				var dimmer = report.display.dimmer || {};
 				var dimmerPower = dimmer.power === 'dc' ? _('外接电源') :
 					dimmer.power === 'battery' ? _('电池供电') : _('供电状态未知');
@@ -231,7 +237,7 @@ return view.extend({
 			}).catch(function(err) {
 				if (state) state.manager.running = state.display.running = null;
 				powerState.textContent = displayState.textContent = _('状态未知');
-				[battery, supply, temperature, currentLimit, effectiveBrightness, actualBrightness, activeDimmer].forEach(function(node) { node.textContent = '—'; });
+				[battery, supply, temperature, currentLimit, effectiveBrightness, actualBrightness, activeDimmer, cellularSignal].forEach(function(node) { node.textContent = '—'; });
 				if (!busy) {
 					notice.dataset.readError = '1';
 					notice.textContent = err.message;
@@ -320,6 +326,7 @@ return view.extend({
 				row(_('当前背光'), actualBrightness),
 				row(_('当前亮度上限'), effectiveBrightness),
 				row(_('当前变暗计时'), activeDimmer),
+				row(_('副屏蜂窝信号'), cellularSignal),
 				row(_('亮度上限（%）'), brightness, brightness.id),
 				row(_('最低亮度（%）'), minBrightness, minBrightness.id),
 				row(_('电池供电亮屏时间（秒）'), batterySeconds, batterySeconds.id),

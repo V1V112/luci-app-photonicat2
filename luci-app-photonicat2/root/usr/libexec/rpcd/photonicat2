@@ -180,8 +180,13 @@ local function status(_, cursor, conn)
 	end
 	if display.running then
 		local active = displayCall('status')
-		if active and active.status == 'ok' and type(active.dimmer) == 'table' then
-			display.dimmer = active.dimmer
+		if active and active.status == 'ok' then
+			if type(active.dimmer) == 'table' then display.dimmer = active.dimmer end
+			local signal = active.cellular_signal
+			if type(signal) == 'table' and (signal.source == 'nr' or signal.source == 'lte' or signal.source == 'lte_anchor') and
+				type(signal.rsrp) == 'number' and signal.rsrp >= -156 and signal.rsrp <= -31 then
+				display.cellularSignal = { source = signal.source, rsrp = signal.rsrp, held = signal.held == true }
+			end
 		end
 		if not active or active.status ~= 'ok' or type(active.max_brightness) ~= 'number' then
 			active = displayCall('brightness')

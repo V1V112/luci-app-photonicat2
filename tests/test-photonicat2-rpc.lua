@@ -6,6 +6,7 @@ local running = { [manager] = false, [display] = true }
 local lockMode, serviceStatus, pmuUp, displayUp = 'ok', true, true, true
 local restarts, logs = 0, {}
 local managedSettingsVersion, hasDimmerStatus = 3, true
+local cellularSignal
 local previewFrame = '\137PNG\r\n\26\nIEND\174B\096\130'
 local power = { ['battery-voltage'] = 8390, ['charge-percentage'] = 10000 }
 local limit = 80
@@ -23,7 +24,7 @@ package.preload['luci.jsonc'] = function()
 			if raw == 'brightness' then return { status = 'ok', max_brightness = 100 } end
 			if raw == 'display-status' then
 				if not hasDimmerStatus then return { status = 'ok' } end
-				return { status = 'ok', max_brightness = 100,
+				return { status = 'ok', max_brightness = 100, cellular_signal = cellularSignal,
 					dimmer = { power = 'dc', activeSeconds = 180, batterySeconds = 30, dcSeconds = 180 } }
 			end
 			if raw == 'page' then return { status = 'page change triggered' } end
@@ -146,6 +147,16 @@ local status = invoke('status')
 assert(status.manager.running and status.manager.enabled)
 assert(status.power.battery == 100 and status.power.batteryMv == 8390 and status.power.limit == 80)
 assert(status.display.backlight == 100 and status.display.backlightMax == 1666 and status.display.effectiveBrightness == 100)
+assert(status.display.cellularSignal == nil)
+cellularSignal = { source = 'nr', rsrp = -98, held = true }
+local signal = invoke('status').display.cellularSignal
+assert(signal.source == 'nr' and signal.rsrp == -98 and signal.held)
+cellularSignal = { source = 'lte_anchor', rsrp = -85 }
+signal = invoke('status').display.cellularSignal
+assert(signal.source == 'lte_anchor' and signal.rsrp == -85 and signal.held == false)
+cellularSignal.rsrp = 255
+assert(invoke('status').display.cellularSignal == nil)
+cellularSignal = nil
 power['charge-percentage'] = 0
 assert(invoke('status').power.battery == 0)
 assert(invoke('charge_limit', { limit = 85 }).ok and limit == 85)

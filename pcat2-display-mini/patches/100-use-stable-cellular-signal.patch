@@ -1,0 +1,34 @@
+--- a/draw.go
++++ b/draw.go
+@@ -2424,11 +2424,16 @@
+ 	signalStrength := 43
+ 	signalUnavailable := false
+ 	if isCellular(networkStr) {
+-		value, _ := globalData.Load("ModemSignalStrength")
+-		if strength, ok := value.(int); ok {
+-			signalStrength = strength
+-		} else {
+-			signalUnavailable = useMT5700M()
++		if useMT5700M() {
++			if reading := currentMT5700MSignal(); reading != nil {
++				signalStrength = reading.bars * 25
++			} else {
++				signalUnavailable = true
++			}
++		} else if value, _ := globalData.Load("ModemSignalStrength"); value != nil {
++			if strength, ok := value.(int); ok {
++				signalStrength = strength
++			}
+ 		}
+ 	}
+ 	signalKey := strconv.Itoa(signalStrength)
+--- a/httpServer.go
++++ b/httpServer.go
+@@ -543,6 +543,7 @@
+ 	defer configMutex.RUnlock()
+ 	return c.JSON(fiber.Map{
+ 		"status": "ok", "max_brightness": brightness,
++		"cellular_signal": mt5700mSignalForStatus(),
+ 		"dimmer": fiber.Map{
+ 			"power": power, "activeSeconds": timeout,
+ 			"batterySeconds": cfg.ScreenDimmerTimeOnBatterySeconds,

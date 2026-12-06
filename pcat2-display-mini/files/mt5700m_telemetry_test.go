@@ -74,6 +74,7 @@ dc_active=1
 
 func TestMT5700MTopBarSignal(t *testing.T) {
 	t.Setenv("PCAT2_MODEM_SOURCE", "mt5700m")
+	pmuCovSwap(t, &readMT5700MSecondaryCells, func() ([]byte, error) { return nil, nil })
 	drawCovSetup(t)
 	drawCovSaveSendState(t)
 	restoreDisplayValues(t)
@@ -86,10 +87,11 @@ func TestMT5700MTopBarSignal(t *testing.T) {
 		name       string
 		status     map[string]string
 		generation string
+		cachedRAT  string
 	}{
-		{"LTE", map[string]string{"connected": "1", "sysmode": "LTE"}, "4"},
-		{"5G SA", map[string]string{"connected": "1", "sysmode": "NR-5GC"}, "5"},
-		{"5G NSA", map[string]string{"connected": "1", "sysmode": "LTE", "dc_active": "1", "ca_mode": "EN-DC"}, "5"},
+		{"LTE", map[string]string{"connected": "1", "sysmode": "LTE"}, "4", "LTE"},
+		{"5G SA", map[string]string{"connected": "1", "sysmode": "NR-5GC"}, "5", "NR"},
+		{"5G NSA", map[string]string{"connected": "1", "sysmode": "LTE", "dc_active": "1", "ca_mode": "EN-DC"}, "5", "LTE"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -104,30 +106,77 @@ func TestMT5700MTopBarSignal(t *testing.T) {
 				return []byte(sample), nil
 			})
 			cacheTopBarStr = ""
-			sample = "rsrp=-141\n"
+			sample = "sysmode=" + tc.cachedRAT + "\nrsrp=-141\n"
 			collectMT5700MSignal()
 			checkDisplayValue(t, "ModemSignalStrength", 0)
 			if !renderTopBar(weak) {
 				t.Fatal("failed to render the top bar")
 			}
-			sample = "sysmode=LTE\n"
+			sample = "sysmode=" + tc.cachedRAT + "\n"
 			collectMT5700MSignal()
 			checkDisplayValue(t, "ModemSignalStrength", nil)
 			checkDisplayValue(t, "CellGeneration", tc.generation)
 			if !renderTopBar(unavailable) || bytes.Equal(weak.Pix, unavailable.Pix) {
 				t.Fatal("unavailable signal should look different from a valid zero-bar reading")
 			}
-			sample = "rsrp=-141\n"
+			sample = "sysmode=" + tc.cachedRAT + "\nrsrp=-141\n"
 			collectMT5700MSignal()
 			if !renderTopBar(recovered) || !bytes.Equal(weak.Pix, recovered.Pix) {
 				t.Fatal("the original signal bars should return when the reading recovers")
 			}
-			sample = "rsrp=-80\n"
+			sample = "sysmode=" + tc.cachedRAT + "\nrsrp=-80\n"
 			collectMT5700MSignal()
 			checkDisplayValue(t, "ModemSignalStrength", 100)
 			if !renderTopBar(strong) || bytes.Equal(weak.Pix, strong.Pix) {
 				t.Fatal("the top bar did not draw the change in cellular signal strength")
 			}
+		})
+	}
+}
+
+func TestMT5700MSignalSource(t *testing.T) {
+	const lte = "sysmode=LTE\nrsrp=-80\n"
+	const nr = "sysmode=NR\nrsrp=-90\n"
+	const secondary = "^MONSSC: NR,633988,1,-100,-20,-10,0\r\nOK\r\n"
+	const unavailable = "^MONSSC: NONE\r\nOK\r\n"
+	cases := []struct {
+		name, mode, cached, cells string
+		queryErr                  error
+		probe                     bool
+		strength                  any
+	}{
+		{name: "LTE uses the usual sample", mode: "4G", cached: lte, strength: 100},
+		{name: "SA uses the usual sample", mode: "5G SA", cached: nr, strength: 75},
+		{name: "NSA uses cached NR directly", mode: "5G NSA", cached: nr, strength: 75},
+		{name: "NSA prefers weaker NR to stronger LTE", mode: "5G NSA", cached: lte, cells: secondary, probe: true, strength: 50},
+		{name: "NSA can use NR when the cache is missing", mode: "5G NSA", cells: secondary, probe: true, strength: 50},
+		{name: "NSA skips unreported cells", mode: "5G NSA", cached: lte,
+			cells: "^MONSSC: NR,633988,1,-1256,-348,-188,2\r\n" + `^MONSSC: "NR",633400,2,-156,-20,-10,0` + "\r\nOK\r\n",
+			probe: true, strength: 0},
+		{name: "NSA with no NR falls back to LTE", mode: "5G NSA", cached: lte, cells: unavailable, probe: true, strength: 100},
+		{name: "NSA ignores incomplete output on query failure", mode: "5G NSA", cached: lte, cells: secondary,
+			queryErr: errors.New("modem busy"), probe: true, strength: 100},
+		{name: "NSA with no usable sample clears the bars", mode: "5G NSA", cached: "sysmode=LTE\nrsrp=255\n",
+			cells: "^MONSSC: NR,633988,1,,-20,-10,0\r\nOK\r\n", probe: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			restoreDisplayValues(t)
+			globalData.Store("MT5700MMode", tc.mode)
+			globalData.Store("ModemSignalStrength", 42)
+			pmuCovSwap(t, &pdCovExecOutput, func(_ string, _ ...string) ([]byte, error) {
+				return []byte(tc.cached), nil
+			})
+			called := false
+			pmuCovSwap(t, &readMT5700MSecondaryCells, func() ([]byte, error) {
+				called = true
+				return []byte(tc.cells), tc.queryErr
+			})
+			collectMT5700MSignal()
+			if called != tc.probe {
+				t.Errorf("queried NSA cells: %t, want %t", called, tc.probe)
+			}
+			checkDisplayValue(t, "ModemSignalStrength", tc.strength)
 		})
 	}
 }

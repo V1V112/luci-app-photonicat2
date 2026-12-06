@@ -16,7 +16,7 @@ func useMT5700M() bool {
 }
 
 // The existing gateway arbitrates AT transactions. Only this slow collector
-// may request a full status refresh. The live signal collector is cache-only.
+// may request a full status refresh.
 func collectMT5700MStatus() {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -123,19 +123,6 @@ func publishMT5700MStatus(status map[string]string) {
 		globalData.Delete("ISPName")
 		globalData.Delete("CellCarrierInfo")
 	}
-}
-
-func collectMT5700MSignal() {
-	raw, err := secureExecCommand("/usr/sbin/mt5700m-read", "signal")
-	rsrp, parseErr := strconv.Atoi(parseMT5700MFields(raw)["rsrp"])
-	// mt5700m-at reports HCSQ measurements in the range -141 to -44 dBm.
-	if err != nil || parseErr != nil || rsrp < -141 || rsrp > -44 {
-		globalData.Delete("ModemSignalStrength")
-		return
-	}
-	// Same RSRP scale as the MT5700M LuCI overview.
-	strength := min(100, max(0, (rsrp+120)*5/2))
-	globalData.Store("ModemSignalStrength", strength)
 }
 
 func mt5700mWANLabel(dev string) (string, bool) {
