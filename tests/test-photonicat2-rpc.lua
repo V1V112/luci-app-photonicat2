@@ -141,7 +141,12 @@ local function invoke(method, data)
 	return reply
 end
 
-assert(invoke('status').manager.running == false)
+config[manager].enabled, config[display].enabled = nil, nil
+local defaults = invoke('status')
+assert(defaults.manager.enabled and defaults.display.enabled)
+config[manager].enabled, config[display].enabled = '0', '1'
+local before = invoke('status')
+assert(before.manager.running == false and not before.manager.enabled and before.display.enabled)
 assert(invoke('service', { name = 'manager', action = 'enable' }).ok)
 local status = invoke('status')
 assert(status.manager.running and status.manager.enabled)

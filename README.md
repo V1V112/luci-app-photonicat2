@@ -22,7 +22,7 @@ opkg install ./pcat-manager_*.ipk ./pcat2-display-mini_*.ipk ./luci-app-photonic
 apk add --allow-untrusted ./pcat-manager-*.apk ./pcat2-display-mini-*.apk ./luci-app-photonicat2-*.apk
 ```
 
-首次使用，在 LuCI 中分别启用并启动电源管理和副屏服务。原有 UCI 设置和副屏布局由各自的软件包保留。
+首次安装后，电源管理和副屏服务默认启动并随系统开机启动。可在 LuCI 中分别停用。原有 UCI 设置和副屏布局由各自的软件包保留。
 
 ## 副屏设置
 

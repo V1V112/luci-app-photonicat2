@@ -2,7 +2,7 @@
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-selected_enabled=1
+unset selected_enabled
 board='ariaboard,photonicat2'
 command=('not-started')
 environment=()
@@ -11,7 +11,7 @@ board_name() { printf '%s\n' "$board"; }
 config_load() { :; }
 config_get_bool() {
   case "$3" in
-    enabled) printf -v "$1" '%s' "$selected_enabled" ;;
+    enabled) printf -v "$1" '%s' "${selected_enabled:-$4}" ;;
     movement_wake) printf -v "$1" '%s' "${selected_movement_wake:-$4}" ;;
     *) return 1 ;;
   esac
@@ -35,7 +35,9 @@ procd_set_param() {
   esac
 }
 
+[[ $(<pcat2-display-mini/files/pcat2-display-mini.config) == *"option enabled '1'"* ]]
 . pcat2-display-mini/files/pcat2-display-mini.init
+display_start=$START
 start_service
 [[ "${command[*]}" == '/usr/bin/pcat2_mini_display -spi-mhz 6' ]]
 expected=(
@@ -56,12 +58,18 @@ command=('not-started')
 start_service
 [[ "${command[*]}" == 'not-started' ]]
 
+[[ $(<pcat-manager/files/pcat-manager.config) == *"option enabled '1'"* ]]
 . pcat-manager/files/pcat-manager.init
-selected_enabled=1
+[[ "$START" -lt "$display_start" ]]
+unset selected_enabled
 start_service
 [[ "${command[*]}" == '/usr/bin/pcat-manager --pmu-only' ]]
-board='widora,mangopi-m28c'
+selected_enabled=0
 command=('not-started')
+start_service
+[[ "${command[*]}" == 'not-started' ]]
+unset selected_enabled
+board='widora,mangopi-m28c'
 start_service
 [[ "${command[*]}" == 'not-started' ]]
 printf 'Photonicat 2 service startup settings passed\n'

@@ -10,7 +10,7 @@ start_service() {
 
 	[ "$(board_name)" = 'ariaboard,photonicat2' ] || return 0
 	config_load pcat2-display-mini
-	config_get_bool enabled main enabled 0
+	config_get_bool enabled main enabled 1
 	[ "$enabled" -eq 1 ] || return 0
 
 	config_get min_brightness main min_brightness

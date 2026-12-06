@@ -11,7 +11,6 @@ local ubus = require 'ubus'
 local uci = require 'uci'
 
 local services = { manager = 'pcat-manager', display = 'pcat2-display-mini' }
-local enabledValues = { ['1'] = true, ['true'] = true, yes = true, on = true, enabled = true }
 local disabledValues = { ['0'] = true, ['false'] = true, no = true, off = true, disabled = true }
 local backlightPath = '/sys/class/backlight/backlight/'
 local managedSettingsPath = '/usr/share/pcat2_mini_display/managed-settings-v2'
@@ -60,6 +59,10 @@ local function running(conn, name)
 		if instance.running == true then return true end
 	end
 	return false
+end
+
+local function serviceEnabled(cursor, name)
+	return not disabledValues[cursor:get(name, 'main', 'enabled')]
 end
 
 local function milliseconds()
@@ -141,9 +144,9 @@ local function readBacklight(attribute)
 end
 
 local function status(_, cursor, conn)
-	local manager = { enabled = enabledValues[cursor:get(services.manager, 'main', 'enabled')] == true, running = running(conn, services.manager) }
+	local manager = { enabled = serviceEnabled(cursor, services.manager), running = running(conn, services.manager) }
 	local display = {
-		enabled = enabledValues[cursor:get(services.display, 'main', 'enabled')] == true,
+		enabled = serviceEnabled(cursor, services.display),
 		running = running(conn, services.display),
 		brightness = cursor:get(services.display, 'main', 'max_brightness') or '',
 		sms = cursor:get(services.display, 'main', 'show_sms') or '',
@@ -213,7 +216,7 @@ local function controlService(data, cursor)
 		local bootUpdated = runService(name, action)
 		local runtimeUpdated = runService(name, enable and 'start' or 'stop')
 		return bootUpdated and runtimeUpdated and { ok = true } or failure('service_failed', name .. ' ' .. action)
-	elseif action == 'restart' and not enabledValues[cursor:get(name, 'main', 'enabled')] then
+	elseif action == 'restart' and not serviceEnabled(cursor, name) then
 		return failure('service_disabled')
 	end
 	return runService(name, action) and { ok = true } or failure('service_failed', name .. ' ' .. action)
