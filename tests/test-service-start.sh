@@ -9,7 +9,13 @@ environment=()
 
 board_name() { printf '%s\n' "$board"; }
 config_load() { :; }
-config_get_bool() { printf -v "$1" '%s' "$selected_enabled"; }
+config_get_bool() {
+  case "$3" in
+    enabled) printf -v "$1" '%s' "$selected_enabled" ;;
+    movement_wake) printf -v "$1" '%s' "${selected_movement_wake:-$4}" ;;
+    *) return 1 ;;
+  esac
+}
 config_get() {
   local fallback="$1-test"
   case "$1" in
@@ -38,10 +44,13 @@ expected=(
   'PCAT2_SHOW_SMS=show_sms-test' 'PCAT2_SMS_LIMIT=sms_limit-test'
   'PCAT2_PING_SITE0=ping_site0-test' 'PCAT2_PING_TYPE0=ping_type0-test'
   'PCAT2_PING_SITE1=ping_site1-test' 'PCAT2_PING_TYPE1=ping_type1-test'
-  'PCAT2_COLOR_THEME=color_theme-test'
+  'PCAT2_COLOR_THEME=color_theme-test' 'PCAT2_WAKE_ON_MOVEMENT=1'
   'PCAT2_DIMMER_TIME_ON_BATTERY=8' 'PCAT2_DIMMER_TIME_ON_DC=25'
 )
 [[ "${expected[*]}" == "${environment[*]}" ]]
+selected_movement_wake=0
+start_service
+[[ "${environment[*]}" == *' PCAT2_WAKE_ON_MOVEMENT=0 '* ]]
 selected_enabled=0
 command=('not-started')
 start_service

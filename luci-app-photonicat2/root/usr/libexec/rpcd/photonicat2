@@ -1,7 +1,7 @@
 #!/usr/bin/lua
 
 if arg[1] == 'list' then
-	print([[{"status":{},"service":{"name":"","action":""},"charge_limit":{"limit":0},"display_settings":{"brightness":"","sms":"","batterySeconds":"","dcSeconds":"","minBrightness":"","smsLimit":"","pingSite0":"","pingType0":"","pingSite1":"","pingType1":"","theme":""},"next_page":{},"display_preview":{}}]])
+	print([[{"status":{},"service":{"name":"","action":""},"charge_limit":{"limit":0},"display_settings":{"brightness":"","sms":"","batterySeconds":"","dcSeconds":"","minBrightness":"","smsLimit":"","pingSite0":"","pingType0":"","pingSite1":"","pingType1":"","theme":"","movementWake":true},"next_page":{},"display_preview":{}}]])
 	return
 end
 
@@ -12,6 +12,7 @@ local uci = require 'uci'
 
 local services = { manager = 'pcat-manager', display = 'pcat2-display-mini' }
 local enabledValues = { ['1'] = true, ['true'] = true, yes = true, on = true, enabled = true }
+local disabledValues = { ['0'] = true, ['false'] = true, no = true, off = true, disabled = true }
 local backlightPath = '/sys/class/backlight/backlight/'
 local managedSettingsPath = '/usr/share/pcat2_mini_display/managed-settings-v2'
 local maxPreviewBytes = 172 * 320 * 4 + 4096
@@ -28,11 +29,12 @@ local advancedOptions = {
 	{ field = 'theme', option = 'color_theme' }
 }
 
-local function managedSettingsAvailable()
+local function managedSettingsVersion()
 	local file = io.open(managedSettingsPath, 'r')
-	if not file then return false end
+	if not file then return 0 end
+	local version = tonumber(file:read('*l'))
 	file:close()
-	return true
+	return version or 2
 end
 
 local function failure(message, detail)
@@ -150,7 +152,10 @@ local function status(_, cursor, conn)
 		backlight = readBacklight('actual_brightness') or readBacklight('brightness'),
 		backlightMax = readBacklight('max_brightness')
 	}
-	display.managedSettings = managedSettingsAvailable()
+	local settingsVersion = managedSettingsVersion()
+	display.managedSettings = settingsVersion >= 2
+	display.movementWakeSupported = settingsVersion >= 3
+	display.movementWake = not disabledValues[cursor:get(services.display, 'main', 'movement_wake')]
 	for _, setting in ipairs(advancedOptions) do
 		display[setting.field] = cursor:get(services.display, 'main', setting.option) or ''
 	end
@@ -261,8 +266,11 @@ local function setDisplaySettings(data, cursor, conn)
 		return failure('invalid_ping')
 	end
 	if not validChoice(data.theme, themeNames) then return failure('invalid_theme') end
-	local supportsAdvanced = managedSettingsAvailable()
-	if not supportsAdvanced then
+	local movementWake = data.movementWake
+	if movementWake ~= nil and type(movementWake) ~= 'boolean' then return failure('invalid_movement_wake') end
+	local settingsVersion = managedSettingsVersion()
+	if movementWake ~= nil and settingsVersion < 3 then return failure('display_update_required') end
+	if settingsVersion < 2 then
 		for _, setting in ipairs(advancedOptions) do
 			if data[setting.field] and data[setting.field] ~= '' then return failure('display_update_required') end
 		end
@@ -279,12 +287,15 @@ local function setDisplaySettings(data, cursor, conn)
 		not saveOption('dimmer_time_on_dc', data.dcSeconds) then
 		return failure('config_failed', name .. ' display settings')
 	end
-	if supportsAdvanced then
+	if settingsVersion >= 2 then
 		for _, setting in ipairs(advancedOptions) do
 			if not saveOption(setting.option, data[setting.field]) then
 				return failure('config_failed', name .. ' ' .. setting.option)
 			end
 		end
+	end
+	if movementWake ~= nil and not saveOption('movement_wake', movementWake and '1' or '0') then
+		return failure('config_failed', name .. ' movement_wake')
 	end
 	if not cursor:commit(name) then return failure('config_failed', name .. ' display settings') end
 	local isRunning = running(conn, name)

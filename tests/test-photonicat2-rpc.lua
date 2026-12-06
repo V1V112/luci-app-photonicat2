@@ -5,7 +5,7 @@ local config = { [manager] = { enabled = '0' }, [display] = { enabled = '1' } }
 local running = { [manager] = false, [display] = true }
 local lockMode, serviceStatus, pmuUp, displayUp = 'ok', true, true, true
 local restarts, logs = 0, {}
-local hasAdvanced, hasDimmerStatus = true, true
+local managedSettingsVersion, hasDimmerStatus = 3, true
 local previewFrame = '\137PNG\r\n\26\nIEND\174B\096\130'
 local power = { ['battery-voltage'] = 8390, ['charge-percentage'] = 10000 }
 local limit = 80
@@ -102,7 +102,10 @@ end
 
 io.open = function(path)
 	if path == '/usr/share/pcat2_mini_display/managed-settings-v2' then
-		return hasAdvanced and { close = function() end } or nil
+		return managedSettingsVersion and {
+			read = function() return tostring(managedSettingsVersion) end,
+			close = function() end
+		} or nil
 	end
 	local files = {
 		['/tmp/sysinfo/board_name'] = board,
@@ -202,7 +205,23 @@ assert(invoke('display_settings', { brightness = '70', sms = '', theme = 'other'
 assert(invoke('display_settings', { brightness = '70', sms = '1', minBrightness = '', theme = '' }).ok)
 assert(not config[display].min_brightness and not config[display].color_theme)
 assert(config[display].sms_limit == '12')
-hasAdvanced = false
+assert(status.display.movementWakeSupported and status.display.movementWake)
+assert(invoke('display_settings', { brightness = '70', sms = '1', movementWake = false }).ok)
+assert(config[display].movement_wake == '0' and not invoke('status').display.movementWake)
+assert(invoke('display_settings', { brightness = '70', sms = '1' }).ok)
+assert(config[display].movement_wake == '0')
+assert(invoke('display_settings', { brightness = '70', sms = '1', movementWake = 'off' }).error == 'invalid_movement_wake')
+assert(invoke('display_settings', { brightness = '70', sms = '1', movementWake = true }).ok)
+assert(config[display].movement_wake == '1' and invoke('status').display.movementWake)
+
+managedSettingsVersion = 2
+status = invoke('status')
+assert(status.display.managedSettings and not status.display.movementWakeSupported)
+assert(invoke('display_settings', { brightness = '70', sms = '1', movementWake = false }).error == 'display_update_required')
+assert(config[display].movement_wake == '1')
+assert(invoke('display_settings', { brightness = '70', sms = '1', minBrightness = '10' }).ok)
+
+managedSettingsVersion = nil
 assert(invoke('status').display.managedSettings == false)
 assert(invoke('display_settings', { brightness = '70', sms = '1', theme = 'aurora' }).error == 'display_update_required')
 assert(invoke('display_settings', { brightness = '60', sms = '1' }).ok)

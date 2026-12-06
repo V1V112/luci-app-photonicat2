@@ -6,7 +6,7 @@ STOP=14
 
 start_service() {
 	local enabled min_brightness max_brightness show_sms sms_limit dimmer_time_on_battery dimmer_time_on_dc
-	local ping_site0 ping_type0 ping_site1 ping_type1 color_theme
+	local ping_site0 ping_type0 ping_site1 ping_type1 color_theme movement_wake
 
 	[ "$(board_name)" = 'ariaboard,photonicat2' ] || return 0
 	config_load pcat2-display-mini
@@ -22,6 +22,7 @@ start_service() {
 	config_get ping_site1 main ping_site1
 	config_get ping_type1 main ping_type1
 	config_get color_theme main color_theme
+	config_get_bool movement_wake main movement_wake 1
 	config_get dimmer_time_on_battery main dimmer_time_on_battery
 	config_get dimmer_time_on_dc main dimmer_time_on_dc
 
@@ -32,7 +33,7 @@ start_service() {
 		"PCAT2_SHOW_SMS=$show_sms" "PCAT2_SMS_LIMIT=$sms_limit" \
 		"PCAT2_PING_SITE0=$ping_site0" "PCAT2_PING_TYPE0=$ping_type0" \
 		"PCAT2_PING_SITE1=$ping_site1" "PCAT2_PING_TYPE1=$ping_type1" \
-		"PCAT2_COLOR_THEME=$color_theme" \
+		"PCAT2_COLOR_THEME=$color_theme" "PCAT2_WAKE_ON_MOVEMENT=$movement_wake" \
 		"PCAT2_DIMMER_TIME_ON_BATTERY=$dimmer_time_on_battery" "PCAT2_DIMMER_TIME_ON_DC=$dimmer_time_on_dc"
 	procd_set_param respawn
 	procd_set_param stdout 1

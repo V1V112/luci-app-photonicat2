@@ -7,7 +7,7 @@ var status = rpc.declare({ object: 'photonicat2', method: 'status', reject: true
 var service = rpc.declare({ object: 'photonicat2', method: 'service', params: ['name', 'action'], reject: true });
 var chargeLimit = rpc.declare({ object: 'photonicat2', method: 'charge_limit', params: ['limit'], reject: true });
 var displaySettings = rpc.declare({ object: 'photonicat2', method: 'display_settings', params: ['brightness', 'sms', 'batterySeconds', 'dcSeconds',
-	'minBrightness', 'smsLimit', 'pingSite0', 'pingType0', 'pingSite1', 'pingType1', 'theme'], reject: true });
+	'minBrightness', 'smsLimit', 'pingSite0', 'pingType0', 'pingSite1', 'pingType1', 'theme', 'movementWake'], reject: true });
 var nextPage = rpc.declare({ object: 'photonicat2', method: 'next_page', reject: true });
 var preview = rpc.declare({ object: 'photonicat2', method: 'display_preview', reject: true });
 var maxDimmerSeconds = 2147483647;
@@ -20,6 +20,7 @@ var errors = {
 	invalid_theme: _('无效的副屏配色。'),
 	display_update_required: _('新增设置需要配套升级副屏服务。'),
 	invalid_brightness: _('亮度上限应为 0–100 的整数。'),
+	invalid_movement_wake: _('无效的移动唤醒设置。'),
 	invalid_dimmer_time: _('亮屏时间应为 1–2147483647 秒的整数。'),
 	invalid_sms: _('无效的短信页设置。'),
 	invalid_request: _('设备管理请求格式错误。'),
@@ -96,6 +97,9 @@ return view.extend({
 			E('option', { value: '1' }, _('显示')),
 			E('option', { value: '0' }, _('隐藏'))
 		]);
+		var movementWake = E('input', { id: 'pcat2-movement-wake', type: 'checkbox', role: 'switch' });
+		var movementWakeRow = row(_('移动唤醒'), movementWake, movementWake.id);
+		movementWakeRow.hidden = true;
 		var minBrightness = entry('pcat2-min-brightness', 0, 100);
 		var smsLimit = entry('pcat2-sms-limit', 1, 100);
 		var inherited = _('使用副屏原配置');
@@ -144,6 +148,7 @@ return view.extend({
 			input.addEventListener('change', function() { edited.display = true; });
 		});
 		sms.addEventListener('change', function() { edited.display = true; });
+		movementWake.addEventListener('change', function() { edited.display = true; });
 
 		function setControls() {
 			buttons.forEach(function(item) {
@@ -154,6 +159,8 @@ return view.extend({
 			Object.values(advanced).forEach(function(input) {
 				input.disabled = busy || !editable || !state || !state.display.managedSettings;
 			});
+			movementWakeRow.hidden = !state || !state.display.movementWakeSupported;
+			movementWake.disabled = movementWakeRow.hidden || busy || !editable;
 			updateRequired.hidden = !state || state.display.managedSettings === true;
 			previewButton.disabled = busy || previewPending || !state || !state.display.running;
 			if (state && state.display.running === false) {
@@ -210,6 +217,7 @@ return view.extend({
 				if (!edited.display) {
 					brightness.value = report.display.brightness || '';
 					sms.value = report.display.sms || '';
+					movementWake.checked = report.display.movementWake === true;
 					batterySeconds.value = report.display.batterySeconds || '';
 					dcSeconds.value = report.display.dcSeconds || '';
 					Object.keys(advanced).forEach(function(name) {
@@ -287,6 +295,7 @@ return view.extend({
 				values.push(minBrightness.value, smsLimit.value,
 					pingSite0.value.trim(), pingType0.value, pingSite1.value.trim(), pingType1.value, theme.value);
 			}
+			if (state.display.movementWakeSupported) values.push(movementWake.checked);
 			return displaySettings.apply(null, values);
 		}, _('副屏设置已保存。'), 'display');
 		var pageButton = button(_('下一页'), function(report) { return report.display.running; }, nextPage, _('已发送翻页指令。'));
@@ -315,6 +324,7 @@ return view.extend({
 				row(_('最低亮度（%）'), minBrightness, minBrightness.id),
 				row(_('电池供电亮屏时间（秒）'), batterySeconds, batterySeconds.id),
 				row(_('外接电源亮屏时间（秒）'), dcSeconds, dcSeconds.id),
+				movementWakeRow,
 				row(_('短信页'), sms, sms.id),
 				row(_('短信条数'), smsLimit, smsLimit.id),
 				row(_('探测站点 1'), [pingSite0, ' ', pingType0], pingSite0.id),

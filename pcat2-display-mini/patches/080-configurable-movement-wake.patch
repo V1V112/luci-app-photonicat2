@@ -1,0 +1,42 @@
+--- a/utils.go
++++ b/utils.go
+@@ -643,6 +643,9 @@
+ // trigger has fired. Extracted from idleDimmer (an endless ticker loop) so the
+ // trigger handling is testable; behaviour is unchanged.
+ func utilCovMovementKick() {
++	if os.Getenv("PCAT2_WAKE_ON_MOVEMENT") == "0" {
++		return
++	}
+ 	data, err := os.ReadFile(utilCovMovementTriggerPath)
+ 	if err == nil && strings.TrimSpace(string(data)) == "1" {
+ 		// Reset idle timer, treat screen as already “on”
+--- a/utilsCov_test.go
++++ b/utilsCov_test.go
+@@ -489,6 +489,7 @@
+ }
+ 
+ func TestUtilCovMovementKick(t *testing.T) {
++	t.Setenv("PCAT2_WAKE_ON_MOVEMENT", "")
+ 	savedPath := utilCovMovementTriggerPath
+ 	lastActivityMu.Lock()
+ 	savedActivity := lastActivity
+@@ -540,6 +541,19 @@
+ 	utilCovMovementKick()
+ 	if age := time.Since(getActivity()); age > 3*time.Second {
+ 		t.Errorf("movement did not refresh lastActivity (age %v)", age)
++	}
++
++	t.Setenv("PCAT2_WAKE_ON_MOVEMENT", "0")
++	setActivity(old)
++	utilCovMovementKick()
++	if !getActivity().Equal(old) {
++		t.Error("movement changed lastActivity with wake disabled")
++	}
++
++	t.Setenv("PCAT2_WAKE_ON_MOVEMENT", "1")
++	utilCovMovementKick()
++	if age := time.Since(getActivity()); age > 3*time.Second {
++		t.Errorf("movement did not refresh lastActivity after enabling wake (age %v)", age)
+ 	}
+ 
+ 	// "1" with fresh activity: the timer never moves backwards.
