@@ -5,10 +5,10 @@ on:
     tags: ['v*']
   workflow_dispatch:
     inputs:
-      release_tag:
-        description: "Version tag to publish after all packages pass (leave empty for a test build)"
-        type: string
-        required: false
+      publish:
+        description: "Publish the version from the LuCI Makefile after the build passes"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -18,8 +18,26 @@ jobs:
     name: Test and cross-compile display
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      release_tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
+      - name: Read release version
+        id: version
+        env:
+          PUSHED_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          version="$(sed -n 's/^PKG_VERSION:=//p' luci-app-photonicat2/Makefile)"
+          if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::PKG_VERSION in luci-app-photonicat2/Makefile must be in X.Y.Z format."
+            exit 1
+          fi
+          tag="v$version"
+          if [[ -n $PUSHED_TAG && $PUSHED_TAG != "$tag" ]]; then
+            echo "::error::Tag $PUSHED_TAG does not match the Makefile version $tag."
+            exit 1
+          fi
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26.2"
@@ -80,8 +98,8 @@ jobs:
 
   release:
     name: Publish package files
-    if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
-    needs: build
+    if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    needs: [display, build]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -94,19 +112,21 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.release_tag }}
+          TAG: ${{ needs.display.outputs.release_tag }}
           REF_TYPE: ${{ github.ref_type }}
           BUILT_COMMIT: ${{ github.sha }}
           REPO: ${{ github.repository }}
         working-directory: packages
         run: |
-          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           version="${TAG#v}"
-          compgen -G "./luci-app-photonicat2_${version}-r*_aarch64_generic.ipk" >/dev/null
-          compgen -G "./luci-app-photonicat2-${version}-r*.apk" >/dev/null
+          if ! compgen -G "./luci-app-photonicat2_${version}-r*_aarch64_generic.ipk" >/dev/null ||
+             ! compgen -G "./luci-app-photonicat2-${version}-r*.apk" >/dev/null; then
+            echo "::error::The built LuCI packages do not match release $TAG."
+            exit 1
+          fi
           # GitHub replaces tildes in uploaded asset filenames with dots.
           for package in ./*.ipk ./*.apk; do
-            release_name="${package//~/.}"
+            release_name="${package//\~/.}"
             if [[ $package != "$release_name" ]]; then
               mv -- "$package" "$release_name"
             fi
