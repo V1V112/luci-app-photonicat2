@@ -11,6 +11,7 @@ local previewFrame = '\137PNG\r\n\26\nIEND\174B\096\130'
 local power = { ['battery-voltage'] = 8390, ['charge-percentage'] = 10000 }
 local limit = 80
 local fw, direct, ioMask = 'RA2E1260726005', false, 3
+local directRead, directDisableAck, directReadAfterDisable
 local lastOperation, lastAck, rejected, noAck, ignored
 local policyAck, car, carDelay, schedule, writes = 1, false, 0, {}, 0
 local channels = { 1, 0, 0, 0, 0, 2, 8, 30, 20, 0, 1, 0, 1 }
@@ -56,9 +57,10 @@ package.preload['luci.jsonc'] = function()
 			elseif packet.command == 'luci-mcu-request' then
 				lastOperation = packet.operation
 				result.ticket = 17
-				if lastOperation == 'direct-get' then lastAck = { direct and 0x81 or 0x82 }
+				if lastOperation == 'direct-get' then lastAck = { directRead or (direct and 0x81 or 0x82) }
 				elseif lastOperation == 'direct-disable' then
-					direct, lastAck = false, { 0x55 }
+					direct, lastAck = false, { directDisableAck or 0x55 }
+					if directReadAfterDisable then directRead = directReadAfterDisable end
 				elseif lastOperation == 'io-get' then lastAck = { ioMask }
 				elseif lastOperation == 'io-set' then
 					writes = writes + 1
@@ -325,6 +327,31 @@ snapshot = invoke('power_status')
 assert(snapshot.policy.mode == 'car' and snapshot.policy.carDelay == 30)
 assert(invoke('power_policy', { mode = 'normal' }).ok)
 assert(invoke('power_status').policy.mode == 'normal')
+
+-- RA2E1261109001 answers the direct-mode query with 0xFF.
+fw, directRead, directDisableAck = 'RA2E1261109001', 0xFF, 0xFF
+snapshot = invoke('power_status')
+assert(snapshot.policy.confirmed and snapshot.policy.configuredMode == 'normal')
+assert(snapshot.policy.mode == nil and snapshot.policy.directUnreported and snapshot.policyError == 'direct_state_unreported')
+local writesBeforePolicy = writes
+assert(invoke('power_policy', { mode = 'car', delay = 30 }).error == 'direct_disable_unconfirmed')
+assert(writes == writesBeforePolicy)
+directDisableAck = 0x00
+assert(invoke('power_policy', { mode = 'car', delay = 30 }).ok and writes == writesBeforePolicy + 1)
+snapshot = invoke('power_status')
+assert(snapshot.policy.configuredMode == 'car' and snapshot.policy.directUnreported and snapshot.policy.mode == nil)
+
+directReadAfterDisable = 0x81
+assert(invoke('power_policy', { mode = 'normal' }).error == 'direct_disable_unconfirmed')
+assert(writes == writesBeforePolicy + 1)
+fw, directRead, directReadAfterDisable = 'RA2E1260808000', 0xFF, nil
+assert(invoke('power_policy', { mode = 'normal' }).error == 'direct_disable_unconfirmed')
+assert(writes == writesBeforePolicy + 1)
+
+directDisableAck = 0x82
+assert(invoke('power_policy', { mode = 'car', delay = 30 }).ok and writes == writesBeforePolicy + 2)
+directRead, directDisableAck = nil, nil
+assert(invoke('power_policy', { mode = 'normal' }).ok)
 policyAck = 2
 snapshot = invoke('power_status')
 assert(snapshot.policy.mode == nil and snapshot.policyError == 'policy_unconfirmed')

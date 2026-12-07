@@ -369,12 +369,12 @@
 +            g_warning("PMU did not acknowledge command 0x%X", command->command);
 +    }
 +
-+    /* The power-policy commands have no read opcode. Recognize a bare
-+     * protocol ACK or the PMU's 0x55 accept marker. Keep any other status
-+     * unconfirmed until that firmware's payload semantics are known. */
++    /* These policy commands have no read opcode. Accept a bare ACK or
++     * a one-byte status of 0x00 (observed on RA2E1261109001) or 0x55.
++     * Leave other statuses unconfirmed. */
 +    if(state==PCAT_PMU_ACKNOWLEDGED && (command->ticket==pmu->charger_ticket ||
 +       command->ticket==pmu->schedule_ticket) && length!=0 &&
-+       (length!=1 || data[0]!=0x55))
++       (length!=1 || (data[0]!=0x00 && data[0]!=0x55)))
 +    {
 +        g_warning("Unrecognized policy ACK for PMU command 0x%X", command->command);
 +        state = PCAT_PMU_UNRECOGNIZED_POLICY_ACK;

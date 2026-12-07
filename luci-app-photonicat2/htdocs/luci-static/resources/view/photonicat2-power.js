@@ -16,6 +16,8 @@ var errors = {
 	mcu_version_unknown: _('未读到可识别的 MCU 固件版本，无法确定设备控制接口。'),
 	mcu_no_reply: _('MCU 未确认该命令。当前固件可能不支持此接口，或 MCU 通讯异常。'),
 	mcu_bad_reply: _('MCU 未返回可识别的状态，功能暂不可用。'),
+	direct_state_unreported: _('MCU 未报告直供模式状态。应用策略时将先尝试关闭直供，得到确认后才会保存新策略。'),
+	direct_disable_unconfirmed: _('MCU 未确认直供模式已关闭，本次未写入新的电源策略。'),
 	mcu_pending: _('正在等待 MCU 确认，请稍后刷新。'),
 	mcu_rejected: _('MCU 拒绝了设备设置。'),
 	mcu_mismatch: _('MCU 回读状态与所选设置不同。'),
@@ -98,7 +100,8 @@ return view.extend({
 		function updateControls() {
 			carOptions.hidden = mode.value !== 'car';
 			timerOptions.hidden = mode.value !== 'timer';
-			policyInputs.disabled = busy || !editable || !current.policy || current.policy.direct == null || (!current.policy.supported || current.policy.pending);
+			policyInputs.disabled = busy || !editable || !current.policy || (current.policy.direct == null && !current.policy.directUnreported) ||
+				!current.policy.supported || current.policy.pending;
 			deviceInputs.disabled = busy || !editable || !current.device;
 			deviceButton.disabled = led.value === 'keep' && beeper.value === 'keep';
 			addEvent.disabled = events.length >= 12;
@@ -139,6 +142,8 @@ return view.extend({
 			supply.textContent = current.supply === 'external' ? _('外接电源') :
 				(current.supply === 'battery' ? _('电池') : '—');
 			currentMode.textContent = policy && modeNames[policy.mode] || _('未确认');
+			if (policy && policy.confirmed && policy.directUnreported)
+				currentMode.textContent = modeNames[policy.configuredMode] + ' · ' + _('直供状态未确认');
 			policyError.textContent = current.policyError ? message(current.policyError) : '';
 			deviceError.textContent = current.deviceError ? message(current.deviceError) : '';
 			currentLed.textContent = enabledText(current.device, 'led');

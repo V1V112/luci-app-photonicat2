@@ -341,8 +341,11 @@ end
 local function directMode()
 	local bytes, err = mcu('direct-get')
 	if not bytes then return nil, err end
-	if bytes[1] == 0x81 then return true end
-	if bytes[1] == 0x82 then return false end
+	if #bytes == 1 then
+		if bytes[1] == 0x81 then return true end
+		if bytes[1] == 0x82 then return false end
+		if bytes[1] == 0xFF then return nil, 'direct_state_unreported' end
+	end
 	return nil, 'mcu_bad_reply'
 end
 
@@ -429,8 +432,9 @@ local function powerStatus()
 				policy.mode = policy.configuredMode
 			end
 		end
-		if direct == nil then policyError = directError
-		elseif not policy.confirmed then policyError = policy.reason end
+		policy.directUnreported = directError == 'direct_state_unreported'
+		if not policy.confirmed then policyError = policy.reason
+		elseif direct == nil then policyError = directError end
 	end
 	local report = version and pmu('pmu-status') or nil
 	local supply
@@ -534,12 +538,23 @@ local function setPowerPolicy(data)
 		return failure(err or policy.reason, 'power policy preflight')
 	end
 	local direct, directError = directMode()
-	if direct == nil then return failure(directError, 'read direct power mode') end
+	if direct == nil and directError ~= 'direct_state_unreported' then
+		return failure(directError, 'read direct power mode')
+	end
 	if mode == 'timer' and not prepareRTC() then return failure('rtc_unready', 'Photonicat MCU RTC') end
-	if direct then
+	if direct ~= false then
 		local done, disableError = mcu('direct-disable')
 		if not done then return failure(disableError, 'disable direct power mode') end
-		if directMode() ~= false then return failure('policy_unconfirmed', 'verify direct power mode disabled') end
+		local directAfter, readError = directMode()
+		local status = #done == 1 and done[1]
+		-- RA2E1261109001 acknowledges mode 0x02 with status 0x00 and
+		-- returns 0xFF to the state query. Keep that status unreported.
+		local accepted = readError == 'direct_state_unreported' and
+			(status == 0x82 or (status == 0x00 and directError == 'direct_state_unreported' and
+				firmware() == 'RA2E1261109001'))
+		if directAfter ~= false and not accepted then
+			return failure('direct_disable_unconfirmed', 'verify direct power mode disabled')
+		end
 	end
 
 	local result, code = pmu('luci-power-policy-set', {
