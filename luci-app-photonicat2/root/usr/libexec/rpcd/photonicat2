@@ -1,7 +1,7 @@
 #!/usr/bin/lua
 
 if arg[1] == 'list' then
-	print([[{"status":{},"service":{"name":"","action":""},"charge_limit":{"limit":0},"display_settings":{"brightness":"","sms":"","batterySeconds":"","dcSeconds":"","minBrightness":"","smsLimit":"","pingSite0":"","pingType0":"","pingSite1":"","pingType1":"","theme":"","movementWake":true},"next_page":{},"display_preview":{}}]])
+	print([[{"status":{},"service":{"name":"","action":""},"charge_limit":{"limit":0},"display_settings":{"brightness":"","sms":"","batterySeconds":"","dcSeconds":"","minBrightness":"","smsLimit":"","pingSite0":"","pingType0":"","pingSite1":"","pingType1":"","theme":"","movementWake":true},"next_page":{},"display_preview":{},"power_status":{},"power_policy":{"mode":"","delay":0,"events":""},"device_controls":{"led":"","beeper":""}}]])
 	return
 end
 
@@ -70,13 +70,15 @@ local function milliseconds()
 	return seconds * 1000 + math.floor(microseconds / 1000)
 end
 
-local function pmu(command, value)
+local function pmu(command, fields)
 	local socket = nixio.socket('unix', 'stream')
 	if not socket then return nil end
 	local function exchange()
 		if not socket:setopt('socket', 'sndtimeo', 2) or not socket:setopt('socket', 'rcvtimeo', 2) then return nil end
 		if not socket:connect('/tmp/pcat-manager.sock') then return nil end
-		local wire = json.stringify({ command = command, value = value }) .. '\0'
+		fields = fields or {}
+		fields.command = command
+		local wire = json.stringify(fields) .. '\0'
 		if socket:send(wire) ~= #wire then return nil end
 		local pending = ''
 		local deadline = milliseconds() + 2000
@@ -92,7 +94,7 @@ local function pmu(command, value)
 				local reply = json.parse(pending:sub(1, finish - 1))
 				if type(reply) == 'table' and reply.command == command then
 					if reply.code == 0 then return reply end
-					return nil
+					return nil, reply.code
 				end
 				pending = pending:sub(finish + 1)
 				finish = pending:find('\0', 1, true)
@@ -100,9 +102,10 @@ local function pmu(command, value)
 			if #pending > 8192 then return nil end
 		end
 	end
-	local result = exchange()
+	local ok, result, code = pcall(exchange)
 	socket:close()
-	return result
+	if ok then return result, code end
+	error(result)
 end
 
 local displayURLs = {
@@ -227,7 +230,7 @@ local function setChargeLimit(data)
 	if type(limit) ~= 'number' or limit < 50 or limit > 100 or limit ~= math.floor(limit) then
 		return failure('invalid_limit')
 	end
-	return pmu('charge-threshold-set', limit) and { ok = true } or failure('pmu_unavailable')
+	return pmu('charge-threshold-set', { value = limit }) and { ok = true } or failure('pmu_unavailable')
 end
 
 local function validDimmerTime(value)
@@ -317,7 +320,307 @@ local function nextPage()
 	return response and response.status == 'page change triggered' and { ok = true } or failure('display_unavailable')
 end
 
+-- The socket setter queues work. Only replies linked to its queue entry can
+-- confirm MCU state. Keep these operation names internal to the RPC adapter.
+local function mcu(operation, fields)
+	fields = fields or {}
+	fields.operation = operation
+	local request, code = pmu('luci-mcu-request', fields)
+	if not request then return nil, code == 2 and 'driver_unavailable' or 'pmu_unavailable' end
+
+	for _ = 1, 35 do
+		local result = pmu('luci-mcu-result', { ticket = request.ticket })
+		if not result then return nil, 'pmu_unavailable' end
+		if result.state == 1 and type(result.bytes) == 'table' then return result.bytes end
+		if result.state ~= 0 then break end
+		nixio.nanosleep(0, 100000000)
+	end
+	return nil, 'mcu_no_reply'
+end
+
+local function directMode()
+	local bytes, err = mcu('direct-get')
+	if not bytes then return nil, err end
+	if bytes[1] == 0x81 then return true end
+	if bytes[1] == 0x82 then return false end
+	return nil, 'mcu_bad_reply'
+end
+
+local function firmware()
+	local info = pmu('pmu-fw-version-get')
+	return info and type(info.version) == 'string' and info.version ~= '' and info.version or nil
+end
+
+local function deviceState(version)
+	if not version or not version:match('^RA2E1%d%d%d%d%d%d%d%d%d$') then
+		return nil, 'mcu_version_unknown'
+	end
+	if version < 'RA2E1260808000' then
+		local bytes, err = mcu('io-get')
+		if not bytes then return nil, err end
+		local mask = bytes[1]
+		if type(mask) ~= 'number' or mask < 0 or mask > 3 then return nil, 'mcu_bad_reply' end
+		return { led = mask % 2 == 1, beeper = mask >= 2 }
+	end
+
+	local bytes, err = mcu('io-schedule-get')
+	if not bytes then return nil, err end
+	local modeNames = { [0] = 'off', 'on', 'timed' }
+	if #bytes ~= 13 or not modeNames[bytes[1]] or not modeNames[bytes[6]] or
+		(bytes[11] ~= 0 and bytes[11] ~= 1) or (bytes[12] ~= 0 and bytes[12] ~= 1) then
+		return nil, 'mcu_bad_reply'
+	end
+	local function channel(offset)
+		return {
+			mode = modeNames[bytes[offset]],
+			start_hour = bytes[offset + 1], start_minute = bytes[offset + 2],
+			end_hour = bytes[offset + 3], end_minute = bytes[offset + 4]
+		}
+	end
+	return { led = bytes[11] == 1, beeper = bytes[12] == 1,
+		channels = { led = channel(1), beeper = channel(6) } }
+end
+
+local function policyState()
+	local car = pmu('charger-on-auto-start-get')
+	local schedule = pmu('schedule-power-event-get')
+	if not car or not schedule or type(schedule['event-list']) ~= 'table' then
+		return nil, 'pmu_unavailable'
+	end
+
+	local events, active, other = {}, false, false
+	for _, item in ipairs(schedule['event-list']) do
+		if item.enabled == 1 then
+			active = true
+			if item['enable-bits'] == 56 and item['dow-bits'] >= 1 and item['dow-bits'] <= 127 then
+				events[#events + 1] = {
+					action = item.action == 1 and 'startup' or 'shutdown',
+					time = string.format('%02d:%02d', item.hour, item.minute), days = item['dow-bits']
+				}
+			else
+				other = true
+			end
+		end
+	end
+	-- The MCU has no getter for the wake table or charger auto-start bit.
+	-- Identify the active policy using the daemon's rules and their MCU ACKs.
+	local pending = car['mcu-ack'] == 0 or schedule['mcu-ack'] == 0
+	local confirmed = car['mcu-ack'] == 1 and schedule['mcu-ack'] == 1
+	local supported = car['mcu-supported'] == true and schedule['mcu-supported'] == true
+	local unexpectedAck = car['mcu-ack'] == 4 or schedule['mcu-ack'] == 4
+	local reason = pending and 'mcu_pending' or (unexpectedAck and 'policy_ack_unknown' or 'policy_unconfirmed')
+	local mode = car.state == 1 and 'car' or (active and 'timer' or 'normal')
+	return { configuredMode = mode, events = events, otherEvents = other,
+		carDelay = car.timeout, confirmed = confirmed, pending = pending, supported = supported, reason = reason }
+end
+
+local function powerStatus()
+	local version = firmware()
+	if not version and not pmu('pmu-status') then return failure('pmu_unavailable') end
+	local policy, policyError = policyState()
+	local direct, directError = directMode()
+	local device, deviceError = deviceState(version)
+	if policy then
+		if direct ~= nil then
+			policy.direct = direct
+			if direct then
+				policy.mode = 'direct'
+			elseif policy.confirmed then
+				policy.mode = policy.configuredMode
+			end
+		end
+		if direct == nil then policyError = directError
+		elseif not policy.confirmed then policyError = policy.reason end
+	end
+	local report = version and pmu('pmu-status') or nil
+	local supply
+	if report and type(report['charger-voltage']) == 'number' and
+		(report['charger-voltage'] > 0 or (report['battery-voltage'] or 0) > 0) then
+		supply = report['on-battery'] == 1 and 'battery' or 'external'
+	end
+	return { ok = true, version = version, policy = policy, policyError = policyError,
+		device = device, deviceError = deviceError, supply = supply }
+end
+
+local function parseEvents(raw)
+	if type(raw) ~= 'string' or #raw > 4096 then return nil end
+	local events, converted = json.parse(raw), {}
+	local counts = { startup = 0, shutdown = 0 }
+	local seen, slots = {}, {}
+	-- The daemon uses the date to convert local time to UTC. Anchor weekly
+	-- rules to today's UTC offset so the old default date cannot skew them.
+	local anchor = os.date('*t')
+	if type(events) ~= 'table' or #events == 0 or #events > 12 then return nil end
+	for i, item in pairs(events) do
+		if type(i) ~= 'number' or i < 1 or i > #events or type(item) ~= 'table' or
+			type(item.action) ~= 'string' or counts[item.action] == nil or
+			type(item.time) ~= 'string' or type(item.days) ~= 'number' or
+			item.days % 1 ~= 0 or item.days < 1 or item.days > 127 then return nil end
+		local hour, minute = item.time:match('^(%d%d):(%d%d)$')
+		hour, minute = tonumber(hour), tonumber(minute)
+		if not hour or hour > 23 or minute > 59 then return nil end
+		counts[item.action] = counts[item.action] + 1
+		if counts[item.action] > 6 then return nil end
+		for day = 0, 6 do
+			if math.floor(item.days / 2 ^ day) % 2 == 1 then
+				local key = item.time .. ':' .. day
+				if slots[key] and slots[key] ~= item.action then return nil, 'conflicting_events' end
+				slots[key] = item.action
+			end
+		end
+		local key = item.action .. item.time .. item.days
+		if seen[key] then return nil end
+		seen[key] = true
+		converted[i] = { action = item.action == 'startup' and 1 or 0, enabled = 1,
+			['enable-bits'] = 56, hour = hour, minute = minute, ['dow-bits'] = item.days,
+			year = anchor.year, month = anchor.month, day = anchor.day }
+	end
+	return converted
+end
+
+local function photonicatRTC()
+	local fs = require 'nixio.fs'
+	local nextEntry = fs.dir('/sys/class/rtc')
+	if not nextEntry then return nil end
+	for name in nextEntry do
+		local path = '/sys/class/rtc/' .. name
+		local driver = name:match('^rtc%d+$') and fs.readlink(path .. '/device/driver')
+		if driver and driver:match('/photonicat%-pm$') then
+			return name, path .. '/since_epoch'
+		end
+	end
+end
+
+local function prepareRTC()
+	local name, clock = photonicatRTC()
+	if not name or os.time() < 1735689600 then return false end
+	local function synchronized()
+		local file = io.open(clock, 'r')
+		if not file then return false end
+		local seconds = tonumber(file:read('*l'))
+		file:close()
+		return seconds and math.abs(os.time() - seconds) < 30
+	end
+	if synchronized() then return true end
+
+	-- The driver intercepts MCU clock frames on /dev/pcat-pm-ctl. Use the
+	-- RTC it registered, even when another RTC has the lower index.
+	local exit = os.execute('/sbin/hwclock -u -w -f /dev/' .. name .. ' >/dev/null 2>&1')
+	if exit ~= 0 and exit ~= true then return false end
+	for _ = 1, 15 do
+		nixio.nanosleep(0, 100000000)
+		if synchronized() then return true end
+	end
+	return false
+end
+
+local function setPowerPolicy(data)
+	local mode = data.mode
+	if mode ~= 'normal' and mode ~= 'car' and mode ~= 'timer' then return failure('invalid_mode') end
+	local delay, events = 0, nil
+	if mode == 'car' then
+		delay = data.delay
+		if type(delay) ~= 'number' or delay % 1 ~= 0 or delay < 0 or delay > 2147483647 then
+			return failure('invalid_delay')
+		end
+	elseif mode == 'timer' then
+		local err
+		events, err = parseEvents(data.events)
+		if not events then return failure(err or 'invalid_events') end
+	end
+
+	local policy, err = policyState()
+	if not policy or not policy.supported or policy.pending then
+		return failure(err or policy.reason, 'power policy preflight')
+	end
+	local direct, directError = directMode()
+	if direct == nil then return failure(directError, 'read direct power mode') end
+	if mode == 'timer' and not prepareRTC() then return failure('rtc_unready', 'Photonicat MCU RTC') end
+	if direct then
+		local done, disableError = mcu('direct-disable')
+		if not done then return failure(disableError, 'disable direct power mode') end
+		if directMode() ~= false then return failure('policy_unconfirmed', 'verify direct power mode disabled') end
+	end
+
+	local result, code = pmu('luci-power-policy-set', {
+		['event-list'] = events, ['charger-state'] = mode == 'car', ['charger-timeout'] = delay
+	})
+	if not result then
+		local errors = { [1] = 'invalid_events', [2] = 'driver_unavailable', [3] = 'config_failed' }
+		return failure(errors[code] or 'apply_unknown', 'set power policy')
+	end
+
+	for _ = 1, 45 do
+		local fresh = policyState()
+		if not fresh or not fresh.pending then
+			if not fresh or not fresh.confirmed or fresh.configuredMode ~= mode or fresh.carDelay ~= delay or
+				#fresh.events ~= (events and #events or 0) or fresh.otherEvents then break end
+			for i, event in ipairs(events or {}) do
+				local saved = fresh.events[i]
+				if saved.time ~= string.format('%02d:%02d', event.hour, event.minute) or
+					saved.days ~= event['dow-bits'] or saved.action ~= (event.action == 1 and 'startup' or 'shutdown') then
+					return failure('apply_unknown', 'verify saved power schedule')
+				end
+			end
+			return { ok = true }
+		end
+		nixio.nanosleep(0, 100000000)
+	end
+	return failure('apply_unknown', 'verify power policy acknowledgements')
+end
+
+local function setDeviceControls(data)
+	local function valid(value)
+		return value == 'keep' or value == 'on' or value == 'off'
+	end
+	if not valid(data.led) or not valid(data.beeper) or (data.led == 'keep' and data.beeper == 'keep') then
+		return failure('invalid_controls')
+	end
+	local version = firmware()
+	local current, err = deviceState(version)
+	if not current then return failure(err, 'read LED and beeper before updating') end
+	local desired = { led = data.led, beeper = data.beeper }
+	local ack, commandError
+	if current.channels then
+		local channels = current.channels
+		for key, value in pairs(desired) do
+			if value ~= 'keep' then channels[key].mode = value end
+		end
+		ack, commandError = mcu('io-schedule-set', channels)
+		if ack and ack[1] ~= 0x55 then return failure('mcu_rejected', 'set MCU sound/light schedule') end
+	else
+		local function enabled(key)
+			return desired[key] == 'on' or (desired[key] == 'keep' and current[key])
+		end
+		local mask = (enabled('led') and 1 or 0) + (enabled('beeper') and 2 or 0)
+		ack, commandError = mcu('io-set', { mask = mask })
+		if ack and ack[1] ~= mask and ack[1] ~= 0x55 then
+			return failure('mcu_rejected', 'set MCU sound/light mask')
+		end
+	end
+	if not ack then return failure(commandError, 'set MCU LED/beeper') end
+
+	local fresh, readError = deviceState(version)
+	if not fresh then return failure(readError, 'read back MCU LED/beeper') end
+	for key, value in pairs(desired) do
+		if current.channels then
+			local actual, expected = fresh.channels[key], current.channels[key]
+			for field, setting in pairs(expected) do
+				if actual[field] ~= setting then return failure('mcu_mismatch', 'verify MCU ' .. key .. ' policy') end
+			end
+		end
+		if (value ~= 'keep' and fresh[key] ~= (value == 'on')) or
+			(value == 'keep' and not current.channels and fresh[key] ~= current[key]) then
+			return failure('mcu_mismatch', 'verify MCU ' .. key .. ' state')
+		end
+	end
+	return { ok = true, device = fresh }
+end
+
 local methods = {
+	power_status = powerStatus,
+	power_policy = setPowerPolicy,
+	device_controls = setDeviceControls,
 	status = status,
 	service = controlService,
 	charge_limit = setChargeLimit,
@@ -337,6 +640,7 @@ local function dispatch()
 	local input = io.read('*a')
 	local data = (not input or input == '') and {} or json.parse(input)
 	if type(data) ~= 'table' then return failure('invalid_request') end
+	if method == 'power_status' then return powerStatus() end
 	if method == 'display_preview' then return displayPreview() end
 	if method == 'status' then return status(data, uci.cursor(), ubus.connect(nil, 2)) end
 

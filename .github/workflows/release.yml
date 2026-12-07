@@ -78,6 +78,7 @@ jobs:
           lua5.1 tests/test-photonicat2-rpc.lua
           luac5.1 -p luci-app-photonicat2/root/usr/libexec/rpcd/photonicat2
           node --check luci-app-photonicat2/htdocs/luci-static/resources/view/photonicat2.js
+          node --check luci-app-photonicat2/htdocs/luci-static/resources/view/photonicat2-power.js
           bash tests/test-service-start.sh
       - uses: actions/download-artifact@v4
         with:

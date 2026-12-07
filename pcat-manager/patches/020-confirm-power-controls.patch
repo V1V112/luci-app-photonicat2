@@ -1,0 +1,695 @@
+--- a/src/common.h
++++ b/src/common.h
+@@ -99,7 +99,7 @@
+ 
+ PCatManagerMainConfigData *pcat_main_config_data_get();
+ PCatManagerUserConfigData *pcat_main_user_config_data_get();
+-void pcat_main_user_config_data_sync();
++gboolean pcat_main_user_config_data_sync(void);
+ void pcat_main_request_shutdown(gboolean send_pmu_request);
+ PCatManagerRouteMode pcat_main_network_route_mode_get();
+ gboolean pcat_main_is_pmu_only(void);
+--- a/src/controller.c
++++ b/src/controller.c
+@@ -491,33 +491,25 @@
+         g_date_time_get_day_of_week(a) % 7 + 7) % 7;
+ }
+ 
+-static void pcat_controller_command_schedule_power_event_set_func(
+-    PCatControllerData *ctrl_data,
+-    PCatControllerConnectionData *connection_data,
+-    const gchar *command, struct json_object *root)
+-{
+-    struct json_object *rroot, *child, *array, *node;
+-    guint array_len;
+-    guint i;
++static GPtrArray *pcat_controller_schedule_parse(struct json_object *root)
++{
++    struct json_object *child, *array, *node;
++    guint array_len, i;
+     gint iv;
+     PCatManagerPowerScheduleData *sdata;
+-    PCatManagerUserConfigData *uconfig_data;
++    GPtrArray *events = g_ptr_array_new_with_free_func(g_free);
+     guint count_on = 0, count_off = 0;
+     gboolean action = FALSE;
+     gint y, m, d, h, min;
+     gint dow_shift;
+     GDateTime *dt1, *dt2;
+ 
+-    uconfig_data = pcat_main_user_config_data_get();
+-
+-    if(uconfig_data->power_schedule_data!=NULL)
+-    {
+-        g_ptr_array_unref(uconfig_data->power_schedule_data);
+-        uconfig_data->power_schedule_data = NULL;
+-    }
+-
+-    uconfig_data->power_schedule_data = g_ptr_array_new();
+-    uconfig_data->dirty = TRUE;
++    if(json_object_object_get_ex(root, "event-list", &array) &&
++       !json_object_is_type(array, json_type_array))
++    {
++        g_ptr_array_unref(events);
++        return NULL;
++    }
+ 
+     if(json_object_object_get_ex(root, "event-list", &array))
+     {
+@@ -635,25 +627,70 @@
+                         json_object_get_int(child) & 0xFF, dow_shift);
+                 }
+ 
+-                g_ptr_array_add(uconfig_data->power_schedule_data, sdata);
++                g_ptr_array_add(events, sdata);
+             }
+         }
+     }
+-    pcat_main_user_config_data_sync();
+-
+-    rroot = json_object_new_object();
+-
+-    child = json_object_new_string(command);
+-    json_object_object_add(rroot, "command", child);
+-
+-    child = json_object_new_int(0);
+-    json_object_object_add(rroot, "code", child);
+-
++
++    return events;
++}
++
++static void pcat_controller_command_schedule_power_event_set_func(
++    PCatControllerData *ctrl_data,
++    PCatControllerConnectionData *connection_data,
++    const gchar *command, struct json_object *root)
++{
++    PCatManagerUserConfigData *config = pcat_main_user_config_data_get();
++    PCatManagerUserConfigData previous = *config;
++    struct json_object *response, *state, *timeout;
++    GPtrArray *events = pcat_controller_schedule_parse(root);
++    gboolean apply_policy = g_str_equal(command, "luci-power-policy-set");
++    gint code = 0;
++
++    if(events==NULL)
++        code = 1;
++    else if(apply_policy &&
++        (!json_object_object_get_ex(root, "charger-state", &state) ||
++         !json_object_is_type(state, json_type_boolean) ||
++         !json_object_object_get_ex(root, "charger-timeout", &timeout) ||
++         !json_object_is_type(timeout, json_type_int) ||
++         json_object_get_int64(timeout) < 0 ||
++         json_object_get_int64(timeout) > G_MAXINT))
++        code = 1;
++    else if(apply_policy && !pcat_pmu_manager_control_ready())
++        code = 2;
++    else
++    {
++        config->power_schedule_data = events;
++        config->dirty = TRUE;
++        if(apply_policy)
++        {
++            config->charger_on_auto_start = json_object_get_boolean(state);
++            config->charger_on_auto_start_timeout = json_object_get_int(timeout);
++        }
++
++        if(!pcat_main_user_config_data_sync())
++        {
++            *config = previous;
++            code = 3;
++        }
++        else
++        {
++            events = previous.power_schedule_data;
++            pcat_pmu_manager_schedule_time_update();
++            if(apply_policy)
++                pcat_pmu_manager_charger_on_auto_start(config->charger_on_auto_start);
++        }
++    }
++
++    if(events!=NULL)
++        g_ptr_array_unref(events);
++    response = json_object_new_object();
++    json_object_object_add(response, "command", json_object_new_string(command));
++    json_object_object_add(response, "code", json_object_new_int(code));
+     pcat_controller_unix_socket_output_json_push(ctrl_data, connection_data,
+-        rroot);
+-    json_object_put(rroot);
+-
+-    pcat_pmu_manager_schedule_time_update();
++        response);
++    json_object_put(response);
+ }
+ 
+ static void pcat_controller_command_schedule_power_event_get_func(
+@@ -758,6 +795,10 @@
+     }
+ 
+     json_object_object_add(rroot, "event-list", array);
++    json_object_object_add(rroot, "mcu-ack",
++        json_object_new_int(pcat_pmu_manager_policy_ack(FALSE)));
++    json_object_object_add(rroot, "mcu-supported",
++        json_object_new_boolean(pcat_pmu_manager_policy_supported(FALSE)));
+ 
+     pcat_controller_unix_socket_output_json_push(ctrl_data, connection_data,
+         rroot);
+@@ -1025,6 +1066,10 @@
+ 
+     child = json_object_new_int(countdown);
+     json_object_object_add(rroot, "countdown", child);
++    json_object_object_add(rroot, "mcu-ack",
++        json_object_new_int(pcat_pmu_manager_policy_ack(TRUE)));
++    json_object_object_add(rroot, "mcu-supported",
++        json_object_new_boolean(pcat_pmu_manager_policy_supported(TRUE)));
+ 
+     pcat_controller_unix_socket_output_json_push(ctrl_data, connection_data,
+         rroot);
+@@ -2396,8 +2441,115 @@
+     json_object_put(rroot);
+ }
+ 
++/* Only these hardware operations are exposed to the LuCI RPC adapter.
++ * Existing controller commands keep their upstream socket contract. */
++static void pcat_controller_command_luci_mcu_func(
++    PCatControllerData *ctrl_data,
++    PCatControllerConnectionData *connection_data,
++    const gchar *command, struct json_object *root)
++{
++    struct json_object *response = json_object_new_object();
++    struct json_object *field, *other, *bytes;
++    guint8 data[PCAT_PMU_ACK_MAX_BYTES] = {0};
++    guint16 length = 0, request = 0;
++    PCatPMUAckState result;
++    const gchar *operation;
++    gint64 value;
++    guint ticket, i;
++    gint code = 1;
++
++    if(g_str_equal(command, "luci-mcu-result"))
++    {
++        if(json_object_object_get_ex(root, "ticket", &field) &&
++           json_object_is_type(field, json_type_int))
++        {
++            value = json_object_get_int64(field);
++            if(value > 0 && value <= G_MAXUINT)
++            {
++                result = pcat_pmu_manager_observed_result((guint)value, data, &length);
++                json_object_object_add(response, "state", json_object_new_int(result));
++                if(result==PCAT_PMU_ACKNOWLEDGED)
++                {
++                    bytes = json_object_new_array();
++                    for(i=0;i<MIN(length, sizeof(data));i++)
++                        json_object_array_add(bytes, json_object_new_int(data[i]));
++                    json_object_object_add(response, "bytes", bytes);
++                }
++                code = 0;
++            }
++        }
++    }
++    else if(json_object_object_get_ex(root, "operation", &field) &&
++            json_object_is_type(field, json_type_string))
++    {
++        operation = json_object_get_string(field);
++        if(g_str_equal(operation, "direct-get") ||
++           g_str_equal(operation, "direct-disable"))
++        {
++            request = 0xA1;
++            length = 1;
++            data[0] = g_str_equal(operation, "direct-get") ? 0xFF : 0x02;
++        }
++        else if(g_str_equal(operation, "io-get"))
++        {
++            request = 0x9B;
++            length = 1;
++            data[0] = 0xFF;
++        }
++        else if(g_str_equal(operation, "io-set") &&
++                json_object_object_get_ex(root, "mask", &field) &&
++                json_object_is_type(field, json_type_int))
++        {
++            value = json_object_get_int64(field);
++            if(value >= 0 && value <= 3)
++            {
++                request = 0x9B;
++                length = 1;
++                data[0] = value;
++            }
++        }
++        else if(g_str_equal(operation, "io-schedule-get"))
++            request = 0xB1;
++        else if(g_str_equal(operation, "io-schedule-set") &&
++                json_object_object_get_ex(root, "led", &field) &&
++                json_object_object_get_ex(root, "beeper", &other) &&
++                pcat_controller_io_schedule_channel_parse(field, data) &&
++                pcat_controller_io_schedule_channel_parse(other, data + 5))
++        {
++            request = 0xAF;
++            length = PCAT_PMU_MANAGER_IO_SCHEDULE_SET_LEN;
++        }
++
++        if(request)
++        {
++            ticket = pcat_pmu_manager_observed_request(request, data, length);
++            code = ticket ? 0 : 2;
++            if(ticket)
++                json_object_object_add(response, "ticket", json_object_new_int64(ticket));
++        }
++    }
++
++    json_object_object_add(response, "command", json_object_new_string(command));
++    json_object_object_add(response, "code", json_object_new_int(code));
++    pcat_controller_unix_socket_output_json_push(ctrl_data, connection_data,
++        response);
++    json_object_put(response);
++}
++
+ static PCatControllerCommandData g_pcat_controller_command_list[] =
+ {
++    {
++        .command = "luci-power-policy-set",
++        .callback = pcat_controller_command_schedule_power_event_set_func
++    },
++    {
++        .command = "luci-mcu-request",
++        .callback = pcat_controller_command_luci_mcu_func
++    },
++    {
++        .command = "luci-mcu-result",
++        .callback = pcat_controller_command_luci_mcu_func
++    },
+     {
+         .command = "pmu-status",
+         .callback = pcat_controller_command_pmu_status_func
+--- a/src/main.c
++++ b/src/main.c
+@@ -567,9 +567,10 @@
+             error->message : "Unknown");
+     }
+ 
++    g_clear_error(&error);
+     g_key_file_unref(keyfile);
+ 
+-    return TRUE;
++    return ret;
+ }
+ 
+ static gboolean pcat_main_sigterm_func(gpointer user_data)
+@@ -1049,9 +1050,9 @@
+     return &g_pcat_main_user_config_data;
+ }
+ 
+-void pcat_main_user_config_data_sync()
+-{
+-    pcat_main_user_config_data_save();
++gboolean pcat_main_user_config_data_sync(void)
++{
++    return pcat_main_user_config_data_save();
+ }
+ 
+ PCatManagerRouteMode pcat_main_network_route_mode_get()
+--- a/src/pmu-manager.c
++++ b/src/pmu-manager.c
+@@ -130,7 +130,18 @@
+     guint16 frame_num;
+     gint64 timestamp;
+     gboolean firstrun;
++    guint ticket;
++    gboolean sent;
+ }PCatPMUManagerCommandData;
++
++typedef struct {
++    guint ticket;
++    PCatPMUAckState state;
++    guint16 length;
++    guint8 data[PCAT_PMU_ACK_MAX_BYTES];
++} PCatPMUObservedResult;
++
++#define PCAT_PMU_RESULT_SLOTS 64
+ 
+ typedef struct _PCatPMUManagerData
+ {
+@@ -147,6 +158,15 @@
+ 
+     PCatPMUManagerCommandData *dev_write_current_command_data;
+     GQueue *dev_write_command_queue;
++
++    PCatPMUObservedResult observed[PCAT_PMU_RESULT_SLOTS];
++    guint last_ticket;
++    guint charger_ticket;
++    guint schedule_ticket;
++    PCatPMUAckState charger_ack;
++    PCatPMUAckState schedule_ack;
++    gboolean charger_supported;
++    gboolean schedule_supported;
+ 
+     gboolean shutdown_request;
+     gboolean shutdown_planned;
+@@ -341,6 +361,52 @@
+ static gboolean pcat_pmu_pm_dev_open(PCatPMUManagerData *pmu_data);
+ static void pcat_pmu_pm_dev_close(PCatPMUManagerData *pmu_data);
+ 
++static void pcat_pmu_manager_observed_complete(
++    PCatPMUManagerCommandData *command, PCatPMUAckState state,
++    const guint8 *data, guint16 length)
++{
++    PCatPMUManagerData *pmu = &g_pcat_pmu_manager_data;
++    PCatPMUObservedResult *result;
++
++    if(command==NULL || command->ticket==0)
++        return;
++
++    result = &pmu->observed[command->ticket % PCAT_PMU_RESULT_SLOTS];
++    if(result->ticket==command->ticket && result->state==PCAT_PMU_PENDING)
++    {
++        result->state = state;
++        result->length = length;
++        if(length > 0)
++            memcpy(result->data, data, MIN(length, sizeof(result->data)));
++        if(state==PCAT_PMU_NO_REPLY)
++            g_warning("PMU did not acknowledge command 0x%X", command->command);
++    }
++
++    /* The power-policy commands have no read opcode. Recognize a bare
++     * protocol ACK or the PMU's 0x55 accept marker. Keep any other status
++     * unconfirmed until that firmware's payload semantics are known. */
++    if(state==PCAT_PMU_ACKNOWLEDGED && (command->ticket==pmu->charger_ticket ||
++       command->ticket==pmu->schedule_ticket) && length!=0 &&
++       (length!=1 || data[0]!=0x55))
++    {
++        g_warning("Unrecognized policy ACK for PMU command 0x%X", command->command);
++        state = PCAT_PMU_UNRECOGNIZED_POLICY_ACK;
++    }
++
++    if(command->ticket==pmu->charger_ticket && pmu->charger_ack==PCAT_PMU_PENDING)
++    {
++        pmu->charger_ack = state;
++        if(state==PCAT_PMU_ACKNOWLEDGED)
++            pmu->charger_supported = TRUE;
++    }
++    if(command->ticket==pmu->schedule_ticket && pmu->schedule_ack==PCAT_PMU_PENDING)
++    {
++        pmu->schedule_ack = state;
++        if(state==PCAT_PMU_ACKNOWLEDGED)
++            pmu->schedule_supported = TRUE;
++    }
++}
++
+ static void pcat_pmu_manager_command_data_free(
+     PCatPMUManagerCommandData *data)
+ {
+@@ -349,6 +415,7 @@
+         return;
+     }
+ 
++    pcat_pmu_manager_observed_complete(data, PCAT_PMU_NO_REPLY, NULL, 0);
+     if(data->buffer!=NULL)
+     {
+         g_byte_array_unref(data->buffer);
+@@ -482,6 +549,8 @@
+             pmu_data->dev_write_current_command_data->written_size += wsize;
+             pmu_data->dev_write_current_command_data->timestamp = now;
+             pmu_data->dev_write_current_command_data->firstrun = FALSE;
++            if(pmu_data->dev_write_current_command_data->written_size==buffer->len)
++                pmu_data->dev_write_current_command_data->sent = TRUE;
+         }
+         else
+         {
+@@ -494,8 +563,7 @@
+        pmu_data->dev_write_current_command_data->written_size >=
+        pmu_data->dev_write_current_command_data->buffer->len)
+     {
+-        if(pmu_data->dev_write_current_command_data->need_ack &&
+-           pmu_data->dev_write_current_command_data->retry_count > 0)
++        if(pmu_data->dev_write_current_command_data->need_ack)
+         {
+             pmu_data->dev_write_current_command_data->retry_count--;
+             pmu_data->dev_write_current_command_data->written_size = 0;
+@@ -530,14 +598,16 @@
+     return ret;
+ }
+ 
+-static void pcat_pmu_pm_dev_write_data_request(
++static guint pcat_pmu_pm_dev_enqueue(
+     PCatPMUManagerData *pmu_data, guint16 command,
+-    const guint8 *extra_data, guint16 extra_data_len, gboolean need_ack)
++    const guint8 *extra_data, guint16 extra_data_len, gboolean need_ack,
++    gboolean observe)
+ {
+     GByteArray *ba;
+     guint16 sv;
+     guint16 dp_size;
+     PCatPMUManagerCommandData *new_data, *old_data;
++    guint ticket = 0;
+ 
+     ba = g_byte_array_new();
+ 
+@@ -596,6 +666,15 @@
+     new_data->retry_count = need_ack ? 3 : 1;
+     new_data->command = command;
+     new_data->firstrun = TRUE;
++    if(observe)
++    {
++        if(++pmu_data->last_ticket==0)
++            ++pmu_data->last_ticket;
++        ticket = pmu_data->last_ticket;
++        pmu_data->observed[ticket % PCAT_PMU_RESULT_SLOTS] =
++            (PCatPMUObservedResult){ .ticket = ticket };
++        new_data->ticket = ticket;
++    }
+ 
+     g_queue_push_tail(pmu_data->dev_write_command_queue, new_data);
+ 
+@@ -605,12 +684,71 @@
+             pmu_data->dev_write_command_queue);
+     }
+ 
+-    if(pmu_data->dev_write_source==0)
++    if(pmu_data->dev_channel!=NULL && pmu_data->dev_write_source==0)
+     {
+         pmu_data->dev_write_source = g_io_add_watch(
+             pmu_data->dev_channel, G_IO_OUT,
+             pcat_pmu_pm_dev_write_watch_func, pmu_data);
+     }
++
++    return ticket;
++}
++
++static void pcat_pmu_pm_dev_write_data_request(PCatPMUManagerData *pmu,
++    guint16 command, const guint8 *data, guint16 length, gboolean ack)
++{
++    pcat_pmu_pm_dev_enqueue(pmu, command, data, length, ack, FALSE);
++}
++
++gboolean pcat_pmu_manager_control_ready(void)
++{
++    return g_pcat_pmu_manager_data.dev_channel!=NULL;
++}
++
++guint pcat_pmu_manager_observed_request(guint16 command, const guint8 *data,
++    guint16 length)
++{
++    if(!pcat_pmu_manager_control_ready())
++        return 0;
++    return pcat_pmu_pm_dev_enqueue(&g_pcat_pmu_manager_data, command, data,
++        length, TRUE, TRUE);
++}
++
++PCatPMUAckState pcat_pmu_manager_observed_result(guint ticket,
++    guint8 data[PCAT_PMU_ACK_MAX_BYTES], guint16 *length)
++{
++    const PCatPMUObservedResult *result =
++        &g_pcat_pmu_manager_data.observed[ticket % PCAT_PMU_RESULT_SLOTS];
++
++    if(!ticket || result->ticket!=ticket)
++        return PCAT_PMU_UNKNOWN_TICKET;
++    *length = result->length;
++    memcpy(data, result->data, sizeof(result->data));
++    return result->state;
++}
++
++PCatPMUAckState pcat_pmu_manager_policy_ack(gboolean charger)
++{
++    if(!pcat_pmu_manager_control_ready())
++        return PCAT_PMU_NO_REPLY;
++    return charger ? g_pcat_pmu_manager_data.charger_ack :
++        g_pcat_pmu_manager_data.schedule_ack;
++}
++
++gboolean pcat_pmu_manager_policy_supported(gboolean charger)
++{
++    return pcat_pmu_manager_control_ready() &&
++        (charger ? g_pcat_pmu_manager_data.charger_supported :
++                   g_pcat_pmu_manager_data.schedule_supported);
++}
++
++static void pcat_pmu_manager_enqueue_schedule(PCatPMUManagerData *pmu,
++    const guint8 *data, guint16 length)
++{
++    pmu->schedule_ack = PCAT_PMU_PENDING;
++    pmu->schedule_ticket = pcat_pmu_pm_dev_enqueue(pmu,
++        PCAT_PMU_MANAGER_COMMAND_SCHEDULE_STARTUP_TIME_SET,
++        data, length, TRUE, TRUE);
+ }
+ 
+ static void pcat_pmu_manager_schedule_time_update_internal(
+@@ -666,17 +804,14 @@
+ 
+         if(startup_setup_buffer->len > 0)
+         {
+-            pcat_pmu_pm_dev_write_data_request(pmu_data,
+-                PCAT_PMU_MANAGER_COMMAND_SCHEDULE_STARTUP_TIME_SET,
+-                startup_setup_buffer->data, startup_setup_buffer->len, TRUE);
++            pcat_pmu_manager_enqueue_schedule(pmu_data,
++                startup_setup_buffer->data, startup_setup_buffer->len);
+ 
+             g_message("Updated PMU schedule startup data.");
+         }
+         else
+         {
+-            pcat_pmu_pm_dev_write_data_request(pmu_data,
+-                PCAT_PMU_MANAGER_COMMAND_SCHEDULE_STARTUP_TIME_SET,
+-                NULL, 0, TRUE);
++            pcat_pmu_manager_enqueue_schedule(pmu_data, NULL, 0);
+ 
+             g_message("Cleared PMU schedule startup data.");
+         }
+@@ -685,8 +820,7 @@
+     }
+     else
+     {
+-        pcat_pmu_pm_dev_write_data_request(pmu_data,
+-            PCAT_PMU_MANAGER_COMMAND_SCHEDULE_STARTUP_TIME_SET, NULL, 0, TRUE);
++        pcat_pmu_manager_enqueue_schedule(pmu_data, NULL, 0);
+ 
+         g_message("Cleared PMU schedule startup data.");
+     }
+@@ -697,8 +831,9 @@
+ {
+     guint8 v = state ? 1 : 0;
+ 
+-    pcat_pmu_pm_dev_write_data_request(pmu_data,
+-        PCAT_PMU_MANAGER_COMMAND_CHARGER_ON_AUTO_START, &v, 1, TRUE);
++    pmu_data->charger_ack = PCAT_PMU_PENDING;
++    pmu_data->charger_ticket = pcat_pmu_pm_dev_enqueue(pmu_data,
++        PCAT_PMU_MANAGER_COMMAND_CHARGER_ON_AUTO_START, &v, 1, TRUE, TRUE);
+ }
+ 
+ static void pcat_pmu_manager_pmu_fw_version_get_internal(
+@@ -1207,11 +1342,15 @@
+ 
+             g_debug("Got command %X from %X to %X.", command, src, dst);
+ 
+-            if(pmu_data->dev_write_current_command_data!=NULL)
++            if(src==0x81 && dst==0x1 &&
++               pmu_data->dev_write_current_command_data!=NULL)
+             {
+-                if(pmu_data->dev_write_current_command_data->command + 1==
+-                    command)
++                if(pmu_data->dev_write_current_command_data->sent &&
++                   pmu_data->dev_write_current_command_data->command + 1==command)
+                 {
++                    pcat_pmu_manager_observed_complete(
++                        pmu_data->dev_write_current_command_data,
++                        PCAT_PMU_ACKNOWLEDGED, extra_data, extra_data_len);
+                     pcat_pmu_manager_command_data_free(
+                         pmu_data->dev_write_current_command_data);
+                     pmu_data->dev_write_current_command_data = NULL;
+@@ -1868,6 +2007,14 @@
+         pcat_pmu_pm_dev_read_data_parse(pmu_data);
+     }
+ 
++    if(pmu_data->dev_channel!=NULL && pmu_data->dev_write_source==0 &&
++       pmu_data->dev_write_current_command_data==NULL &&
++       !g_queue_is_empty(pmu_data->dev_write_command_queue))
++    {
++        pmu_data->dev_write_source = g_io_add_watch(source, G_IO_OUT,
++            pcat_pmu_pm_dev_write_watch_func, pmu_data);
++    }
++
+     if(rsize < 0)
+     {
+         if(errno!=EAGAIN)
+@@ -1894,7 +2041,7 @@
+         return FALSE;
+     }
+ 
+-    if(flock(fd, LOCK_EX)!=0)
++    if(flock(fd, LOCK_EX | LOCK_NB)!=0)
+     {
+         g_warning("Failed to lock PM device %s, maybe "
+             "another process using this device!", strerror(errno));
+@@ -1947,6 +2094,16 @@
+ 
+ static void pcat_pmu_pm_dev_close(PCatPMUManagerData *pmu_data)
+ {
++    pcat_pmu_manager_command_data_free(pmu_data->dev_write_current_command_data);
++    pmu_data->dev_write_current_command_data = NULL;
++    g_queue_clear_full(pmu_data->dev_write_command_queue,
++        (GDestroyNotify)pcat_pmu_manager_command_data_free);
++    pmu_data->charger_supported = FALSE;
++    pmu_data->schedule_supported = FALSE;
++    pmu_data->power_on_event = 0;
++    g_clear_pointer(&pmu_data->pmu_fw_version, g_free);
++    g_byte_array_set_size(pmu_data->dev_read_buffer, 0);
++
+     if(pmu_data->dev_write_source > 0)
+     {
+         g_source_remove(pmu_data->dev_write_source);
+@@ -2006,7 +2163,15 @@
+         else
+         {
+             dev_reopen_wait = 10;
+-            pcat_pmu_pm_dev_open(pmu_data);
++            if(pcat_pmu_pm_dev_open(pmu_data))
++            {
++                uconfig_data = pcat_main_user_config_data_get();
++                pcat_pmu_manager_charger_on_auto_start_internal(pmu_data,
++                    uconfig_data->charger_on_auto_start);
++                pcat_pmu_manager_schedule_time_update_internal(pmu_data);
++                pcat_pmu_manager_pmu_fw_version_get_internal(pmu_data);
++                pcat_pmu_manager_power_on_event_get_internal(pmu_data);
++            }
+         }
+     }
+ 
+@@ -2078,7 +2243,10 @@
+         pmu_data->charger_on_auto_start_last_timestamp = now;
+     }
+ 
+-    if(!pmu_data->shutdown_request)
++    if(!pmu_data->shutdown_request &&
++       (!pcat_main_is_pmu_only() ||
++        (pcat_pmu_manager_policy_ack(TRUE)==PCAT_PMU_ACKNOWLEDGED &&
++         pcat_pmu_manager_policy_ack(FALSE)==PCAT_PMU_ACKNOWLEDGED)))
+     {
+         uconfig_data = pcat_main_user_config_data_get();
+         if(uconfig_data->charger_on_auto_start)
+--- a/src/pmu-manager.h
++++ b/src/pmu-manager.h
+@@ -2,6 +2,26 @@
+ #define HAVE_PCAT_PMU_MANAGER_H
+ 
+ #include <glib.h>
++
++/* The kernel assigns the wire frame number. The daemon serializes requests
++ * and reports the ACK on its current queue entry through a local ticket. */
++typedef enum {
++    PCAT_PMU_PENDING,
++    PCAT_PMU_ACKNOWLEDGED,
++    PCAT_PMU_NO_REPLY,
++    PCAT_PMU_UNKNOWN_TICKET,
++    PCAT_PMU_UNRECOGNIZED_POLICY_ACK
++} PCatPMUAckState;
++
++#define PCAT_PMU_ACK_MAX_BYTES 13
++guint pcat_pmu_manager_observed_request(guint16 command, const guint8 *data,
++    guint16 length);
++PCatPMUAckState pcat_pmu_manager_observed_result(guint ticket,
++    guint8 data[PCAT_PMU_ACK_MAX_BYTES], guint16 *length);
++PCatPMUAckState pcat_pmu_manager_policy_ack(gboolean charger);
++gboolean pcat_pmu_manager_policy_supported(gboolean charger);
++gboolean pcat_pmu_manager_control_ready(void);
++
+ 
+ G_BEGIN_DECLS
+ 

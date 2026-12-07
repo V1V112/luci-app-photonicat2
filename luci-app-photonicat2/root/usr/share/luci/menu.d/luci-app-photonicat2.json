@@ -4,5 +4,11 @@
 		"order": 65,
 		"action": { "type": "view", "path": "photonicat2" },
 		"depends": { "acl": [ "luci-app-photonicat2" ] }
+	},
+	"admin/system/photonicat2-power": {
+		"title": "光影猫二代电源管理",
+		"order": 66,
+		"action": { "type": "view", "path": "photonicat2-power" },
+		"depends": { "acl": [ "luci-app-photonicat2" ] }
 	}
 }

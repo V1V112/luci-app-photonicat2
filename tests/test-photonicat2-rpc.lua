@@ -10,6 +10,11 @@ local cellularSignal
 local previewFrame = '\137PNG\r\n\26\nIEND\174B\096\130'
 local power = { ['battery-voltage'] = 8390, ['charge-percentage'] = 10000 }
 local limit = 80
+local fw, direct, ioMask = 'RA2E1260726005', false, 3
+local lastOperation, lastAck, rejected, noAck, ignored
+local policyAck, car, carDelay, schedule, writes = 1, false, 0, {}, 0
+local channels = { 1, 0, 0, 0, 0, 2, 8, 30, 20, 0, 1, 0, 1 }
+local submitted
 
 package.preload['luci.jsonc'] = function()
 	return {
@@ -20,6 +25,7 @@ package.preload['luci.jsonc'] = function()
 		end,
 		parse = function(raw)
 			if raw == 'request' then return payload end
+			if raw == 'submitted-events' then return submitted end
 			if raw == 'event' then return { command = 'button' } end
 			if raw == 'brightness' then return { status = 'ok', max_brightness = 100 } end
 			if raw == 'display-status' then
@@ -36,6 +42,39 @@ package.preload['luci.jsonc'] = function()
 				result.value = limit
 			elseif packet.command == 'charge-threshold-set' then
 				limit = packet.value
+			elseif packet.command == 'pmu-fw-version-get' then
+				result.version = fw
+			elseif packet.command == 'charger-on-auto-start-get' then
+				result.state, result.timeout = car and 1 or 0, carDelay
+				result['mcu-ack'], result['mcu-supported'] = policyAck, true
+			elseif packet.command == 'schedule-power-event-get' then
+				result['event-list'] = schedule
+				result['mcu-ack'], result['mcu-supported'] = policyAck, true
+			elseif packet.command == 'luci-power-policy-set' then
+				writes = writes + 1
+				car, carDelay, schedule = packet['charger-state'], packet['charger-timeout'], packet['event-list'] or {}
+			elseif packet.command == 'luci-mcu-request' then
+				lastOperation = packet.operation
+				result.ticket = 17
+				if lastOperation == 'direct-get' then lastAck = { direct and 0x81 or 0x82 }
+				elseif lastOperation == 'direct-disable' then
+					direct, lastAck = false, { 0x55 }
+				elseif lastOperation == 'io-get' then lastAck = { ioMask }
+				elseif lastOperation == 'io-set' then
+					writes = writes + 1
+					if not ignored then ioMask = packet.mask end
+					lastAck = { rejected and 0xEE or 0x55 }
+				elseif lastOperation == 'io-schedule-get' then lastAck = channels
+				elseif lastOperation == 'io-schedule-set' then
+					assert(packet.beeper.mode == 'timed' and packet.beeper.start_hour == 8 and
+						packet.beeper.start_minute == 30 and packet.beeper.end_hour == 20)
+					channels[1] = packet.led.mode == 'on' and 1 or 0
+					channels[11] = channels[1]
+					lastAck = { 0x55 }
+				else error(lastOperation) end
+			elseif packet.command == 'luci-mcu-result' then
+				assert(packet.ticket == 17)
+				result.state, result.bytes = lastOperation == noAck and 2 or 1, lastAck
 			end
 			return result
 		end
@@ -47,6 +86,7 @@ package.preload['nixio'] = function()
 		const = { EACCES = 13 },
 		bin = { b64encode = function(data) assert(data == previewFrame); return 'encoded' end },
 		gettimeofday = function() return 1000, 0 end,
+		nanosleep = function() end,
 		poll_flags = function(flag) assert(flag == 'in'); return 1 end,
 		poll = function(_, timeout) assert(timeout > 0 and timeout <= 2000); return pmuUp end,
 		openlog = function(tag) assert(tag == 'luci-photonicat2') end,
@@ -255,4 +295,64 @@ assert(invoke('next_page').error == 'lock_failed' and #logs == 1)
 board = 'widora,mangopi-m28c'
 assert(invoke('status').error == 'unsupported_board')
 assert(invoke('display_preview').error == 'unsupported_board')
+assert(invoke('power_status').error == 'unsupported_board')
+board, lockMode, pmuUp = 'ariaboard,photonicat2', 'ok', true
+local snapshot = invoke('power_status')
+assert(snapshot.ok and snapshot.version == fw and snapshot.policy.mode == 'normal')
+assert(snapshot.device.led and snapshot.device.beeper)
+assert(invoke('device_controls', { led = 'off', beeper = 'keep' }).ok and ioMask == 2)
+assert(invoke('device_controls', { led = 'keep', beeper = 'off' }).ok and ioMask == 0)
+ignored = true
+assert(invoke('device_controls', { led = 'on', beeper = 'keep' }).error == 'mcu_mismatch')
+ignored, rejected = false, true
+assert(invoke('device_controls', { led = 'off', beeper = 'keep' }).error == 'mcu_rejected')
+rejected, noAck = false, 'io-get'
+local priorWrites = writes
+snapshot = invoke('power_status')
+assert(snapshot.device == nil and snapshot.deviceError == 'mcu_no_reply')
+assert(invoke('device_controls', { led = 'on', beeper = 'keep' }).error == 'mcu_no_reply')
+assert(writes == priorWrites)
+noAck, fw = nil, 'RA2E1260808000'
+snapshot = invoke('power_status')
+assert(snapshot.device.led and not snapshot.device.beeper)
+assert(snapshot.device.channels.beeper.mode == 'timed')
+assert(invoke('device_controls', { led = 'off', beeper = 'keep' }).ok)
+
+direct = true
+assert(invoke('power_status').policy.mode == 'direct')
+assert(invoke('power_policy', { mode = 'car', delay = 30 }).ok and not direct)
+snapshot = invoke('power_status')
+assert(snapshot.policy.mode == 'car' and snapshot.policy.carDelay == 30)
+assert(invoke('power_policy', { mode = 'normal' }).ok)
+assert(invoke('power_status').policy.mode == 'normal')
+policyAck = 2
+snapshot = invoke('power_status')
+assert(snapshot.policy.mode == nil and snapshot.policyError == 'policy_unconfirmed')
+
+submitted = { { time = '08:00', action = 'startup', days = 3 },
+	{ time = '08:00', action = 'shutdown', days = 4 } }
+package.preload['nixio.fs'] = function()
+	return {
+		dir = function() return coroutine.wrap(function() coroutine.yield('rtc1') end) end,
+		readlink = function(path)
+			assert(path == '/sys/class/rtc/rtc1/device/driver')
+			return '/sys/bus/serial/drivers/photonicat-pm'
+		end
+	}
+end
+local originalOpen = io.open
+io.open = function(path)
+	if path == '/sys/class/rtc/rtc1/since_epoch' then
+		return { read = function() return tostring(os.time()) end, close = function() end }
+	end
+	return originalOpen(path)
+end
+policyAck = 1
+assert(invoke('power_policy', { mode = 'timer', events = 'submitted-events' }).ok)
+snapshot = invoke('power_status')
+assert(snapshot.policy.mode == 'timer' and #snapshot.policy.events == 2 and not snapshot.policy.otherEvents)
+assert(schedule[1]['enable-bits'] == 56 and schedule[1]['dow-bits'] == 3 and schedule[1].action == 1)
+submitted[2].days = 2
+assert(invoke('power_policy', { mode = 'timer', events = 'submitted-events' }).error == 'conflicting_events')
+
 output('Photonicat 2 RPC regression tests passed')
