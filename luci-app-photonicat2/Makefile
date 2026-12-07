@@ -1,10 +1,10 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-photonicat2
-PKG_VERSION:=1.3.1
+PKG_VERSION:=1.3.2
 PKG_RELEASE:=1
 
-LUCI_TITLE:=Photonicat 2 power and display management
+LUCI_TITLE:=光影猫二代设备管理
 PHOTONICAT2_RUNTIME_DEPS:=luci-base lua libubus-lua libuci-lua luci-lib-jsonc luci-lib-nixio curl pcat-manager pcat2-display-mini
 LUCI_PKGARCH:=$(ARCH_PACKAGES)
 # Match the companion revisions that implement the bundled features.

@@ -1,5 +1,5 @@
 'use strict';
-'require view';
+'require baseclass';
 'require rpc';
 
 var status = rpc.declare({ object: 'photonicat2', method: 'power_status', reject: true });
@@ -64,16 +64,12 @@ function enabledText(device, channel) {
 	return policy && policy.mode === 'timed' ? state + ' · ' + _('按 MCU 时段切换') : state;
 }
 
-return view.extend({
-	handleSave: null,
-	handleSaveApply: null,
-	handleReset: null,
-
-	render: function() {
-		var editable = L.hasViewPermission() === true;
+return baseclass.extend({
+	create: function(editable) {
 		var busy = false, current = {}, events = [];
+		var policyLoaded = false, devicesLoaded = false;
 		var notice = E('p', { role: 'status', 'aria-live': 'polite' });
-		var mcu = E('span'), supply = E('span'), currentMode = E('span');
+		var mcu = E('span'), currentMode = E('span');
 		var currentLed = E('span'), currentBeeper = E('span');
 		var policyError = E('p'), deviceError = E('p'), otherEvents = E('p');
 		var mode = selection('pcat-mode', [['normal', modeNames.normal], ['car', modeNames.car], ['timer', modeNames.timer]]);
@@ -90,7 +86,7 @@ return view.extend({
 		]);
 		var led = selection('pcat-power-led', deviceActions);
 		var beeper = selection('pcat-power-beeper', deviceActions);
-		var refreshButton = E('button', { type: 'button', 'class': 'cbi-button' }, _('刷新设备状态'));
+		var refreshButton = E('button', { type: 'button', 'class': 'cbi-button' }, _('刷新电源状态'));
 		var policyButton = E('button', { type: 'button', 'class': 'cbi-button cbi-button-apply' }, _('应用策略'));
 		var deviceButton = E('button', { type: 'button', 'class': 'cbi-button cbi-button-apply' }, _('应用设备控制'));
 		var policyInputs = E('fieldset', {}, [row(_('选择电源模式'), mode, mode.id), carOptions, timerOptions, policyButton]);
@@ -139,8 +135,6 @@ return view.extend({
 			current = result && result.ok === true ? result : {};
 			var policy = current.policy;
 			mcu.textContent = current.version || _('未确认');
-			supply.textContent = current.supply === 'external' ? _('外接电源') :
-				(current.supply === 'battery' ? _('电池') : '—');
 			currentMode.textContent = policy && modeNames[policy.mode] || _('未确认');
 			if (policy && policy.confirmed && policy.directUnreported)
 				currentMode.textContent = modeNames[policy.configuredMode] + ' · ' + _('直供状态未确认');
@@ -148,19 +142,21 @@ return view.extend({
 			deviceError.textContent = current.deviceError ? message(current.deviceError) : '';
 			currentLed.textContent = enabledText(current.device, 'led');
 			currentBeeper.textContent = enabledText(current.device, 'beeper');
-			if (resetPolicy) {
-				mode.value = policy && policy.configuredMode || 'normal';
-				delay.value = policy && policy.carDelay > 0 ? policy.carDelay :
-					(policy && policy.configuredMode === 'car' ? 0 : 30);
-				otherEvents.textContent = policy && policy.otherEvents ?
+			if (policy && (resetPolicy || !policyLoaded)) {
+				policyLoaded = true;
+				mode.value = policy.configuredMode || 'normal';
+				delay.value = policy.carDelay > 0 ? policy.carDelay : (policy.configuredMode === 'car' ? 0 : 30);
+				otherEvents.textContent = policy.otherEvents ?
 					_('设备还有其他类型的定时规则。应用策略会用页面中的规则替换现有规则。') : '';
 				events = [];
 				scheduleList.replaceChildren();
-				if (policy && Array.isArray(policy.events))
+				if (Array.isArray(policy.events))
 					policy.events.forEach(addRule);
 			}
-			if (resetDevices)
+			if (current.device && (resetDevices || !devicesLoaded)) {
+				devicesLoaded = true;
 				led.value = beeper.value = 'keep';
+			}
 			updateControls();
 		}
 
@@ -230,12 +226,11 @@ return view.extend({
 			run(function() { return applyDevices(desiredLed, desiredBeeper); }, false, true);
 		});
 
-		var page = E('div', { 'class': 'cbi-map' }, [
-			E('h2', {}, _('光影猫二代电源管理')),
+		var panel = E('div', {}, [
 			refreshButton, notice,
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, _('电源策略')), row(_('当前电源模式'), currentMode),
-				row(_('MCU 固件'), mcu), row(_('当前供电'), supply), policyError, policyInputs
+				row(_('MCU 固件'), mcu), policyError, policyInputs
 			]),
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, _('设备控制')), row(_('电源指示灯状态'), currentLed),
@@ -243,6 +238,9 @@ return view.extend({
 			])
 		]);
 		run(null, true, true);
-		return page;
+		return {
+			node: panel,
+			refresh: function() { run(null, false, false); }
+		};
 	}
 });

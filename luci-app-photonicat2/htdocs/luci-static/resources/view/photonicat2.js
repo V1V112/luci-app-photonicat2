@@ -2,6 +2,8 @@
 'require view';
 'require rpc';
 'require poll';
+'require ui';
+'require view.photonicat2-power as powerControls';
 
 var status = rpc.declare({ object: 'photonicat2', method: 'status', reject: true });
 var service = rpc.declare({ object: 'photonicat2', method: 'service', params: ['name', 'action'], reject: true });
@@ -74,6 +76,7 @@ return view.extend({
 
 	render: function() {
 		var editable = L.hasViewPermission() === true;
+		var powerPanel = powerControls.create(editable);
 		var state, busy = false, refreshInFlight = null;
 		var edited = { power: false, display: false };
 		var buttons = [];
@@ -196,6 +199,8 @@ return view.extend({
 		function refresh() {
 			if (refreshInFlight) return refreshInFlight;
 			refreshInFlight = status().then(check).then(function(report) {
+				if (state && state.manager.running !== report.manager.running)
+					powerPanel.refresh();
 				state = report;
 				var power = report.power || {};
 				powerState.textContent = description(report.manager);
@@ -272,7 +277,13 @@ return view.extend({
 		function serviceButtons(key) {
 			function action(title, name, allowed) {
 				return button(title, function(report) { return allowed(report[key]); },
-					function() { return service(key, name); }, _('服务操作已提交。'));
+					function() {
+						return service(key, name).then(function(result) {
+							if (result && result.ok === true && key === 'manager' && name === 'restart')
+								powerPanel.refresh();
+							return result;
+						});
+					}, _('服务操作已提交。'));
 			}
 			return [
 				action(_('启用并启动'), 'enable', function(item) { return !item.enabled || !item.running; }), ' ',
@@ -306,11 +317,12 @@ return view.extend({
 		}, _('副屏设置已保存。'), 'display');
 		var pageButton = button(_('下一页'), function(report) { return report.display.running; }, nextPage, _('已发送翻页指令。'));
 
-		var page = E('div', { 'class': 'cbi-map' }, [
-			E('h2', {}, _('光影猫二代')),
-			notice,
+		var powerTab = E('div', {
+			'data-tab': 'power',
+			'data-tab-title': _('电源管理')
+		}, [
 			E('div', { 'class': 'cbi-section' }, [
-				E('h3', {}, _('电源管理')),
+				E('h3', {}, _('电源服务与充电')),
 				row(_('服务状态'), powerState),
 				row(_('服务操作'), serviceButtons('manager')),
 				row(_('电量 / 电池电压'), battery),
@@ -319,6 +331,9 @@ return view.extend({
 				row(_('当前充电上限'), currentLimit),
 				row(_('充电上限（%）'), [limit, ' ', chargeButton], limit.id)
 			]),
+			powerPanel.node
+		]);
+		var displayTab = E('div', { 'data-tab': 'display', 'data-tab-title': _('机身副屏') }, [
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, _('机身副屏')),
 				row(_('服务状态'), displayState),
@@ -343,6 +358,12 @@ return view.extend({
 				E('p', { 'class': 'cbi-value-description' }, _('计时从最后一次按键或唤醒开始，到时后背光逐渐降到最低亮度。保存设置会重启正在运行的副屏。'))
 			])
 		]);
+		var page = E('div', { 'class': 'cbi-map' }, [
+			E('h2', {}, _('光影猫二代设备管理')),
+			notice,
+			E('div', {}, [powerTab, displayTab])
+		]);
+		ui.tabs.initTabGroup([powerTab, displayTab]);
 		notice.dataset.readError = '1';
 		setControls();
 		refresh();

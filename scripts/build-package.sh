@@ -95,13 +95,16 @@ for name in "${suite[@]}"; do
   if [[ $name == luci-app-photonicat2 ]]; then
     grep -Fq 'go_get_status.json' "$scratch/payload"
     grep -Fq '"device_controls"' "$scratch/payload"
-    power_view=./www/luci-static/resources/view/photonicat2-power.js
-    if [[ $format == ipk ]]; then
-      tar -xzf "$package" -O ./data.tar.gz | tar -xOzf - "$power_view" > "$scratch/power-view"
-    else
-      cp "staging_dir"/target-*/root-rockchip/"${power_view#./}" "$scratch/power-view"
-    fi
-    grep -Fq 'power_policy' "$scratch/power-view"
+    for view in photonicat2 photonicat2-power; do
+      view_path="./www/luci-static/resources/view/$view.js"
+      if [[ $format == ipk ]]; then
+        tar -xzf "$package" -O ./data.tar.gz | tar -xOzf - "$view_path" > "$scratch/$view.js"
+      else
+        cp "staging_dir"/target-*/root-rockchip/"${view_path#./}" "$scratch/$view.js"
+      fi
+    done
+    grep -Fq 'require view.photonicat2-power as powerControls' "$scratch/photonicat2.js"
+    grep -Fq 'power_policy' "$scratch/photonicat2-power.js"
     for dependency in pcat-manager pcat2-display-mini; do
       if [[ $format == ipk ]]; then
         grep '^Depends:' "$scratch/control" | grep -q "$dependency"
