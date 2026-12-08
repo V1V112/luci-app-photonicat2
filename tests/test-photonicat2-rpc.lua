@@ -11,6 +11,7 @@ local previewFrame = '\137PNG\r\n\26\nIEND\174B\096\130'
 local power = { ['battery-voltage'] = 8390, ['charge-percentage'] = 10000 }
 local limit = 80
 local fanMode, fanLevel, fanCode, fanWrites = 'system', 0, 0, 0
+local fanPWM, fanPWMSupported
 local fw, direct, ioMask = 'RA2E1260726005', false, 3
 local directRead, directDisableAck, directReadAfterDisable
 local lastOperation, lastAck, rejected, noAck, ignored
@@ -43,10 +44,15 @@ package.preload['luci.jsonc'] = function()
 			elseif packet.command == 'luci-fan-get' then
 				result.mode, result.manualLevel, result.level = fanMode, fanLevel, fanLevel
 				result.maximum, result.available, result.rpm, result.temperature = 9, true, 2200, 46000
+				result.pwmSupported, result.pwm, result.manualPWM = fanPWMSupported, fanPWM, fanPWM
 			elseif packet.command == 'luci-fan-set' then
 				fanWrites = fanWrites + 1
 				result.code = fanCode
 				if fanCode == 0 then fanMode, fanLevel = packet.mode, packet.level end
+			elseif packet.command == 'luci-fan-pwm-set' then
+				fanWrites = fanWrites + 1
+				result.code = fanPWMSupported and fanCode or 6
+				if result.code == 0 then fanMode, fanPWM = packet.mode, packet.pwm end
 			elseif packet.command == 'charge-threshold-get' then
 				result.value = limit
 			elseif packet.command == 'charge-threshold-set' then
@@ -393,6 +399,9 @@ assert(invoke('power_policy', { mode = 'timer', events = 'submitted-events' }).e
 assert(invoke('fan_settings', { mode = 'system', level = 3 }).error == 'invalid_fan_settings')
 assert(invoke('fan_settings', { mode = 'manual', level = 10 }).error == 'invalid_fan_settings')
 assert(invoke('fan_settings', { mode = 'manual', level = 2.5 }).error == 'invalid_fan_settings')
+assert(invoke('fan_settings', { mode = 'manual', pwm = 101 }).error == 'invalid_fan_settings')
+assert(invoke('fan_settings', { mode = 'manual', pwm = 65.5 }).error == 'invalid_fan_settings')
+assert(invoke('fan_settings', { mode = 'auto', pwm = 65 }).error == 'invalid_fan_settings')
 assert(fanWrites == 0)
 assert(invoke('fan_settings', { mode = 'manual', level = 4 }).ok and fanWrites == 1)
 running[manager] = true
@@ -402,5 +411,13 @@ fanCode = 3
 assert(invoke('fan_settings', { mode = 'auto', level = 4 }).error == 'fan_kernel_managed')
 fanCode = 5
 assert(invoke('fan_settings', { mode = 'auto', level = 4 }).error == 'fan_apply_unconfirmed')
+fanCode = 0
+assert(invoke('fan_settings', { mode = 'manual', pwm = 65 }).error == 'fan_pwm_unavailable')
+fanPWMSupported = true
+for _, pwm in ipairs({0, 60, 65, 70, 100}) do
+	assert(invoke('fan_settings', { mode = 'manual', pwm = pwm }).ok)
+	local updated = invoke('status').fan
+	assert(updated.pwmSupported and updated.pwm == pwm and updated.rpm == 2200)
+end
 
 output('Photonicat 2 RPC regression tests passed')

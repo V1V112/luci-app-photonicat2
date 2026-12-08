@@ -1,7 +1,7 @@
 #!/usr/bin/lua
 
 if arg[1] == 'list' then
-	print([[{"status":{},"service":{"name":"","action":""},"charge_limit":{"limit":0},"display_settings":{"brightness":"","sms":"","batterySeconds":"","dcSeconds":"","minBrightness":"","smsLimit":"","pingSite0":"","pingType0":"","pingSite1":"","pingType1":"","theme":"","movementWake":true},"next_page":{},"display_preview":{},"power_status":{},"power_policy":{"mode":"","delay":0,"events":""},"device_controls":{"led":"","beeper":""},"fan_settings":{"mode":"","level":0}}]])
+	print([[{"status":{},"service":{"name":"","action":""},"charge_limit":{"limit":0},"display_settings":{"brightness":"","sms":"","batterySeconds":"","dcSeconds":"","minBrightness":"","smsLimit":"","pingSite0":"","pingType0":"","pingSite1":"","pingType1":"","theme":"","movementWake":true},"next_page":{},"display_preview":{},"power_status":{},"power_policy":{"mode":"","delay":0,"events":""},"device_controls":{"led":"","beeper":""},"fan_settings":{"mode":"","level":0,"pwm":0}}]])
 	return
 end
 
@@ -635,16 +635,26 @@ local function setDeviceControls(data)
 end
 
 local function setFanSettings(data)
-	local level = data.level
-	if (data.mode ~= 'auto' and data.mode ~= 'manual') or type(level) ~= 'number' or
-		level % 1 ~= 0 or level < 0 or level > 9 then
+	local level, pwm = data.level, data.pwm
+	if data.mode ~= 'auto' and data.mode ~= 'manual' then
 		return failure('invalid_fan_settings')
 	end
-	local result, code = pmu('luci-fan-set', { mode = data.mode, level = level })
+	local result, code
+	if pwm ~= nil then
+		if data.mode ~= 'manual' or type(pwm) ~= 'number' or pwm % 1 ~= 0 or pwm < 0 or pwm > 100 then
+			return failure('invalid_fan_settings')
+		end
+		result, code = pmu('luci-fan-pwm-set', { mode = data.mode, pwm = pwm })
+	else
+		if type(level) ~= 'number' or level % 1 ~= 0 or level < 0 or level > 9 then
+			return failure('invalid_fan_settings')
+		end
+		result, code = pmu('luci-fan-set', { mode = data.mode, level = level })
+	end
 	if result then return { ok = true } end
 
 	local errors = { [1] = 'invalid_fan_settings', [2] = 'fan_unavailable', [3] = 'fan_kernel_managed',
-		[4] = 'config_failed', [5] = 'fan_apply_unconfirmed' }
+		[4] = 'config_failed', [5] = 'fan_apply_unconfirmed', [6] = 'fan_pwm_unavailable' }
 	return failure(errors[code] or 'fan_service_unavailable')
 end
 
