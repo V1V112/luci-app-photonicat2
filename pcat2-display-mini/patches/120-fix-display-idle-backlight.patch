@@ -1,0 +1,587 @@
+--- a/httpServer.go
++++ b/httpServer.go
+@@ -571,12 +571,32 @@
+ }
+ 
+ func resetConfig(c *fiber.Ctx) error {
+-	cfg = dftCfg
+-	userCfg = Config{ShowSms: dftCfg.ShowSms}
+-	saveUserConfigToFile()
++	configMutex.Lock()
++	defer configMutex.Unlock()
++	if err := saveAndApplyUserConfigLocked(Config{ShowSms: dftCfg.ShowSms}); err != nil {
++		return c.Status(500).JSON(fiber.Map{"status": "error", "message": err.Error()})
++	}
+ 	return c.JSON(fiber.Map{"status": "ok"})
+ }
+ 
++// Apply the same precedence as a service start, including the UCI overrides.
++func saveAndApplyUserConfigLocked(next Config) error {
++	previousUser, previousConfig := userCfg, cfg
++	userCfg = next
++	if err := mergeConfigsLocked(); err != nil {
++		userCfg, cfg = previousUser, previousConfig
++		return err
++	}
++	if !saveUserConfigToFile() {
++		userCfg = previousUser
++		if err := mergeConfigsLocked(); err != nil {
++			cfg = previousConfig
++		}
++		return fmt.Errorf("unable to save user config")
++	}
++	return nil
++}
++
+ // hsvToRgb converts h∈[0,1], s∈[0,1], v∈[0,1] to r,g,b∈[0,1].
+ func hsvToRgb(h, s, v float64) (r, g, b float64) {
+ 	i := int(h * 6)
+@@ -707,21 +727,24 @@
+ 	onBatterySeconds := c.FormValue("screen_dimmer_time_on_battery_seconds")
+ 	onDCSeconds := c.FormValue("screen_dimmer_time_on_dc_seconds")
+ 
+-	onBatterySecondsInt, err := strconv.Atoi(onBatterySeconds)
+-	if err != nil {
++	onBatterySecondsInt, err := strconv.ParseInt(onBatterySeconds, 10, 32)
++	if err != nil || onBatterySecondsInt < 0 {
+ 		return c.Status(400).JSON(fiber.Map{"status": "error", "message": "Invalid screen_dimmer_time_on_battery_seconds"})
+ 	}
+ 
+-	onDCSecondsInt, err := strconv.Atoi(onDCSeconds)
+-	if err != nil {
++	onDCSecondsInt, err := strconv.ParseInt(onDCSeconds, 10, 32)
++	if err != nil || onDCSecondsInt < 0 {
+ 		return c.Status(400).JSON(fiber.Map{"status": "error", "message": "Invalid screen_dimmer_time_on_dc_seconds"})
+ 	}
+ 
+ 	configMutex.Lock()
+-	userCfg.ScreenDimmerTimeOnBatterySeconds = onBatterySecondsInt
+-	userCfg.ScreenDimmerTimeOnDCSeconds = onDCSecondsInt
+-	saveUserConfigToFile()
+-	configMutex.Unlock()
++	defer configMutex.Unlock()
++	next := userCfg
++	next.ScreenDimmerTimeOnBatterySeconds = int(onBatterySecondsInt)
++	next.ScreenDimmerTimeOnDCSeconds = int(onDCSecondsInt)
++	if err := saveAndApplyUserConfigLocked(next); err != nil {
++		return c.Status(500).JSON(fiber.Map{"status": "error", "message": err.Error()})
++	}
+ 
+ 	return c.JSON(fiber.Map{"status": "ok"})
+ }
+--- a/utils.go
++++ b/utils.go
+@@ -266,14 +266,14 @@
+ 
+ 	// Get effective max brightness (runtime override or config)
+ 	effectiveMaxBrightness := getEffectiveMaxBrightness()
+-
+-	brightness = min(effectiveMaxBrightness, max(cfg.ScreenMinBrightness, brightness))
++	configMutex.RLock()
++	minBrightness := cfg.ScreenMinBrightness
++	configMutex.RUnlock()
++	brightness = min(effectiveMaxBrightness, max(minBrightness, brightness))
+ 
+ 	if brightness == lastLogical {
+ 		return
+ 	}
+-	lastLogical = brightness
+-
+ 	// cancel any pending off-timer if we're going to >0
+ 	if brightness > 0 && offTimer != nil {
+ 		offTimer.Stop()
+@@ -286,9 +286,9 @@
+ 	// perform the write
+ 	if err := os.WriteFile(utilCovBacklightPath, []byte(strconv.FormatInt(phys, 10)), 0644); err != nil {
+ 		log.Printf("backlight write error: %v", err)
+-	} else {
+-		//log.Printf("→ physical backlight %d", phys)
++		return
+ 	}
++	lastLogical = brightness
+ 
+ 	// if we just handled a logical “0”, confirm the real off after
+ 	// ZERO_BACKLIGHT_DELAY s (guards against a transient 0 during transitions)
+@@ -335,6 +335,7 @@
+ 	// Middle may still hold the last pre-sleep pixels; force a full redraw so
+ 	// wake never shows a stale fingerprint match.
+ 	forceMiddleRedraw = true
++	signalPageChange()
+ 	// Kick the rest in the background (1-minute collectors already keep most
+ 	// keys warm; this just covers the case where we wake just before a tick).
+ 	go collectNetworkData(cfg)
+@@ -526,22 +527,31 @@
+ 	return int((int64(brightness)*100 + int64(maximum)/2) / int64(maximum))
+ }
+ 
+-func fadeBacklight(wantValue int, timePeriod time.Duration) {
+-	// Grab a snapshot of the “current” cancel channel under the fadeMu lock:
+-	fadeMu.Lock()
+-	cancelChan := fadeCancel
+-	fadeMu.Unlock()
++func fadeBacklight(wantValue int, timePeriod time.Duration, cancelChan <-chan struct{}) {
++	// Check cancellation and write together so a previous fade cannot
++	// overwrite the brightness after the dimmer moves to another state.
++	writeBrightness := func(brightness int) bool {
++		fadeMu.Lock()
++		defer fadeMu.Unlock()
++		select {
++		case <-cancelChan:
++			return false
++		default:
++			setBacklight(brightness)
++			return true
++		}
++	}
+ 
+ 	initValue := getBacklight()
+ 	if timePeriod <= 0 || initValue == wantValue {
+-		setBacklight(wantValue)
++		writeBrightness(wantValue)
+ 		return
+ 	}
+ 
+ 	const stepDuration = 40 * time.Millisecond
+ 	steps := int(timePeriod / stepDuration)
+ 	if steps < 1 {
+-		setBacklight(wantValue)
++		writeBrightness(wantValue)
+ 		return
+ 	}
+ 
+@@ -558,12 +568,14 @@
+ 		case <-ticker.C:
+ 			frac := float64(i) / float64(steps)
+ 			b := initValue + int(math.Round(frac*float64(diff)))
+-			setBacklight(b)
++			if !writeBrightness(b) {
++				return
++			}
+ 			log.Printf("fadeBacklight: step %d/%d → brightness=%d", i, steps, b)
+ 		}
+ 	}
+ 	// final guarantee
+-	setBacklight(wantValue)
++	writeBrightness(wantValue)
+ }
+ 
+ func idleDimmer() {
+@@ -572,14 +584,16 @@
+ 
+ 	prevState := STATE_UNKNOWN
+ 	var nextPowerRead time.Time
++	var movementActive bool
+ 
+ 	for now := range ticker.C {
+-		if !now.Before(nextPowerRead) {
++		refresh := !now.Before(nextPowerRead)
++		if refresh {
+ 			refreshManagedDimmer(now)
+ 			nextPowerRead = now.Add(time.Second)
+ 		}
+ 		// 1) Movement/keypress detection
+-		utilCovMovementKick()
++		movementActive = utilCovMovementKick(movementActive)
+ 
+ 		// 2) Compute idle time
+ 		lastActivityMu.Lock()
+@@ -588,7 +602,8 @@
+ 
+ 		newState := utilCovIdleStateFor(idle)
+ 
+-		if prevState != newState {
++		stateChanged := prevState != newState
++		if stateChanged {
+ 			log.Printf("STATE CHANGED: %s -> %s", stateName(prevState), stateName(newState))
+ 			wasAsleep := prevState == STATE_IDLE
+ 			idleState = newState
+@@ -612,50 +627,57 @@
+ 				// allocate a brand‑new channel
+ 			}
+ 			fadeCancel = make(chan struct{})
+-			//myCancel := fadeCancel
++			cancel := fadeCancel
+ 			fadeMu.Unlock()
+ 
+ 			switch newState {
+ 			case STATE_OFF:
+-				fadeBacklight(10, OFF_TIMEOUT)
++				fadeBacklight(10, OFF_TIMEOUT, cancel)
+ 				os.Exit(0)
+ 
+ 			case STATE_FADE_IN:
+ 				if !swippingScreen {
+-					go fadeBacklight(maxBacklight, fadeInDur)
++					go fadeBacklight(maxBacklight, fadeInDur, cancel)
+ 				}
+ 			case STATE_FADE_OUT:
+-				go fadeBacklight(0, fadeDuration)
++				go fadeBacklight(0, fadeDuration, cancel)
+ 
+ 			case STATE_ACTIVE:
+ 				setBacklight(maxBacklight)
+ 				swippingScreen = false
+ 
+-			case STATE_IDLE:
+-				setBacklight(0)
+ 			}
+ 		}
+-
++		// Reapply the idle level after a settings change or a failed write.
++		if newState == STATE_IDLE && (stateChanged || refresh) {
++			setBacklight(0)
++		}
+ 	}
+ }
+ 
+-// utilCovMovementKick resets the idle timer when the photonicat PM movement
+-// trigger has fired. Extracted from idleDimmer (an endless ticker loop) so the
+-// trigger handling is testable; behaviour is unchanged.
+-func utilCovMovementKick() {
++// The PM driver holds the movement flag high after reporting a wake event.
++// Count the rising edge once, even when the configured timeout is brief.
++func utilCovMovementKick(active bool) bool {
+ 	if os.Getenv("PCAT2_WAKE_ON_MOVEMENT") == "0" {
+-		return
++		return false
+ 	}
+ 	data, err := os.ReadFile(utilCovMovementTriggerPath)
+-	if err == nil && strings.TrimSpace(string(data)) == "1" {
+-		// Reset idle timer, treat screen as already “on”
+-		now := time.Now()
+-		lastActivityMu.Lock()
+-		tempLastActivity := now.Add(-2 * time.Second)
+-		if tempLastActivity.After(lastActivity) {
+-			lastActivity = tempLastActivity
++	if err != nil {
++		return active
++	}
++	switch strings.TrimSpace(string(data)) {
++	case "0":
++		return false
++	case "1":
++		if active {
++			return true
+ 		}
++		lastActivityMu.Lock()
++		lastActivity = time.Now()
+ 		lastActivityMu.Unlock()
++		return true
++	default:
++		return active
+ 	}
+ }
+ 
+@@ -779,7 +801,10 @@
+ func mergeConfigs() error {
+ 	configMutex.Lock()
+ 	defer configMutex.Unlock()
++	return mergeConfigsLocked()
++}
+ 
++func mergeConfigsLocked() error {
+ 	// Convert both configs to JSON
+ 	dftJSON, err := json.Marshal(dftCfg)
+ 	if err != nil {
+--- a/main.go
++++ b/main.go
+@@ -1573,16 +1573,15 @@
+ 					middleFrames++
+ 				}
+ 
+-				// stable‐FPS sleep with signal-based interruption for page changes
+-				// Apply idle multiplier to FPS during idle state (effectively 0.1 FPS)
++				// Keep visible text scrolling smoothly even at the idle brightness.
++				// The dark-screen branch above still skips the middle redraw.
+ 				effectiveFPS := desiredFPS
+-				if idleState == STATE_IDLE {
+-					effectiveFPS = 1 // This gives us 1 FPS, but we'll multiply the sleep time by 10
+-				} else if (anyTextScrolling || overflowScroll) && SCROLL_FPS > effectiveFPS {
+-					// A ticker is mid-scroll and the screen is awake: render fast
+-					// enough for smooth motion. Reverts to desiredFPS automatically
+-					// once the text stops overflowing.
+-					effectiveFPS = SCROLL_FPS
++				scrolling := anyTextScrolling || overflowScroll
++				idleStatic := idleState == STATE_IDLE && !scrolling
++				if scrolling {
++					effectiveFPS = max(effectiveFPS, SCROLL_FPS)
++				} else if idleStatic {
++					effectiveFPS = 1
+ 				} else if !needMiddle {
+ 					// Content static: poll for data changes less often. Collectors
+ 					// still update globalData; we just check the fingerprint at
+@@ -1592,7 +1591,7 @@
+ 					}
+ 				}
+ 				baseSleep := time.Second / time.Duration(effectiveFPS)
+-				if idleState == STATE_IDLE {
++				if idleStatic {
+ 					baseSleep = baseSleep * time.Duration(idleMultiplier) // 1 FPS * 10 = 0.1 FPS
+ 				}
+ 				if delta := (baseSleep - time.Since(start)); delta > 0 {
+--- a/httpServerCov_test.go
++++ b/httpServerCov_test.go
+@@ -712,11 +712,17 @@
+ 
+ func TestHTTPCovResetConfig(t *testing.T) {
+ 	httpCovStashConfigGlobals(t)
++	utilCovSaveCfg(t)
++	t.Setenv("PCAT2_DIMMER_TIME_ON_DC", "25")
++	t.Setenv("PCAT2_MIN_BRIGHTNESS", "0")
+ 	dir := t.TempDir()
+ 	httpCovUserConfigPath = filepath.Join(dir, "user.json")
+ 
+ 	configMutex.Lock()
+ 	userCfg.PingSite0 = "should.be.cleared"
++	dftCfg.ScreenMinBrightness = 10
++	dftCfg.ScreenMaxBrightness = 100
++	dftCfg.ScreenDimmerTimeOnDCSeconds = 86400
+ 	configMutex.Unlock()
+ 
+ 	resp := httpCovGet(t, resetConfig, "")
+@@ -725,9 +731,13 @@
+ 	}
+ 	configMutex.RLock()
+ 	cleared := userCfg.PingSite0 == ""
++	activeDC, minBrightness := cfg.ScreenDimmerTimeOnDCSeconds, cfg.ScreenMinBrightness
+ 	configMutex.RUnlock()
+ 	if !cleared {
+ 		t.Error("resetConfig did not clear the user overrides")
++	}
++	if activeDC != 25 || minBrightness != 0 {
++		t.Errorf("reset lost the managed dimmer settings: %ds, minimum %d%%", activeDC, minBrightness)
+ 	}
+ 	if _, err := os.Stat(httpCovUserConfigPath); err != nil {
+ 		t.Errorf("resetConfig did not persist the cleared config: %v", err)
+--- a/httpHandlers_test.go
++++ b/httpHandlers_test.go
+@@ -10,6 +10,7 @@
+ 	"io"
+ 	"net/http"
+ 	"net/http/httptest"
++	"path/filepath"
+ 	"strings"
+ 	"testing"
+ 
+@@ -239,16 +240,11 @@
+ // A non-numeric dimmer time must be rejected rather than silently becoming 0,
+ // which would dim the screen immediately.
+ func TestSetScreenDimmerTimeValidation(t *testing.T) {
+-	configMutex.Lock()
+-	savedBat := userCfg.ScreenDimmerTimeOnBatterySeconds
+-	savedDC := userCfg.ScreenDimmerTimeOnDCSeconds
+-	configMutex.Unlock()
+-	t.Cleanup(func() {
+-		configMutex.Lock()
+-		userCfg.ScreenDimmerTimeOnBatterySeconds = savedBat
+-		userCfg.ScreenDimmerTimeOnDCSeconds = savedDC
+-		configMutex.Unlock()
+-	})
++	httpCovStashConfigGlobals(t)
++	utilCovSaveCfg(t)
++	httpCovUserConfigPath = filepath.Join(t.TempDir(), "user.json")
++	t.Setenv("PCAT2_DIMMER_TIME_ON_BATTERY", "")
++	t.Setenv("PCAT2_DIMMER_TIME_ON_DC", "")
+ 
+ 	t.Run("rejects_bad_values", func(t *testing.T) {
+ 		for _, body := range []string{
+@@ -257,6 +253,8 @@
+ 			"screen_dimmer_time_on_battery_seconds=30&screen_dimmer_time_on_dc_seconds=abc",
+ 			"screen_dimmer_time_on_battery_seconds=30", // missing DC field
+ 			"screen_dimmer_time_on_battery_seconds=1.5&screen_dimmer_time_on_dc_seconds=300",
++			"screen_dimmer_time_on_battery_seconds=-1&screen_dimmer_time_on_dc_seconds=300",
++			"screen_dimmer_time_on_battery_seconds=30&screen_dimmer_time_on_dc_seconds=2147483648",
+ 		} {
+ 			resp := postForm(t, setScreenDimmerTime, body)
+ 			if resp.StatusCode != 400 {
+@@ -273,10 +271,14 @@
+ 		}
+ 		configMutex.RLock()
+ 		bat, dc := userCfg.ScreenDimmerTimeOnBatterySeconds, userCfg.ScreenDimmerTimeOnDCSeconds
++		activeBat, activeDC := cfg.ScreenDimmerTimeOnBatterySeconds, cfg.ScreenDimmerTimeOnDCSeconds
+ 		configMutex.RUnlock()
+ 		if bat != 45 || dc != 600 {
+ 			t.Errorf("stored (%d, %d), want (45, 600)", bat, dc)
+ 		}
++		if activeBat != 45 || activeDC != 600 {
++			t.Errorf("running timers = (%d, %d), want (45, 600)", activeBat, activeDC)
++		}
+ 	})
+ }
+ 
+--- a/utilsCov_test.go
++++ b/utilsCov_test.go
+@@ -159,8 +159,7 @@
+ 	}
+ }
+ 
+-// A failing sysfs write is logged, never fatal — the daemon must survive a
+-// missing backlight node.
++// A failed write must leave the last applied level intact so the dimmer can retry.
+ func TestUtilCovSetBacklightWriteFailureIsNonFatal(t *testing.T) {
+ 	utilCovSaveBacklightState(t)
+ 	utilCovSaveCfg(t)
+@@ -180,9 +179,16 @@
+ 	mu.Lock()
+ 	got := lastLogical
+ 	mu.Unlock()
+-	if got != 40 {
+-		t.Errorf("lastLogical = %d, want 40 even when the write fails", got)
++	if got != -1 {
++		t.Errorf("lastLogical = %d after a failed write, want -1", got)
+ 	}
++	if err := os.MkdirAll(filepath.Dir(utilCovBacklightPath), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	setBacklight(40)
++	if got := utilCovReadFile(t, utilCovBacklightPath); got != "40" {
++		t.Errorf("brightness after retry = %q, want \"40\"", got)
++	}
+ }
+ 
+ func TestUtilCovGetBacklight(t *testing.T) {
+@@ -235,7 +241,7 @@
+ 	p := utilCovFadeSetup(t, "10")
+ 
+ 	// Zero period → jump straight to the target.
+-	fadeBacklight(30, 0)
++	fadeBacklight(30, 0, fadeCancel)
+ 	if got := utilCovReadFile(t, p); got != "30" {
+ 		t.Errorf("after zero-period fade file = %q, want \"30\"", got)
+ 	}
+@@ -244,13 +250,13 @@
+ 	mu.Lock()
+ 	lastLogical = -1
+ 	mu.Unlock()
+-	fadeBacklight(30, time.Second)
++	fadeBacklight(30, time.Second, fadeCancel)
+ 	if got := utilCovReadFile(t, p); got != "30" {
+ 		t.Errorf("no-op fade rewrote file to %q", got)
+ 	}
+ 
+ 	// Period shorter than one 40ms step → direct set.
+-	fadeBacklight(55, 10*time.Millisecond)
++	fadeBacklight(55, 10*time.Millisecond, fadeCancel)
+ 	if got := utilCovReadFile(t, p); got != "55" {
+ 		t.Errorf("sub-step fade file = %q, want \"55\"", got)
+ 	}
+@@ -259,7 +265,7 @@
+ func TestUtilCovFadeBacklightRampsToTarget(t *testing.T) {
+ 	p := utilCovFadeSetup(t, "10")
+ 
+-	fadeBacklight(20, 120*time.Millisecond) // 3 steps of 40ms
++	fadeBacklight(20, 120*time.Millisecond, fadeCancel) // 3 steps of 40ms
+ 	if got := utilCovReadFile(t, p); got != "20" {
+ 		t.Errorf("after ramp file = %q, want \"20\"", got)
+ 	}
+@@ -272,17 +278,19 @@
+ }
+ 
+ func TestUtilCovFadeBacklightCancel(t *testing.T) {
+-	utilCovFadeSetup(t, "0")
++	p := utilCovFadeSetup(t, "0")
+ 
+ 	done := make(chan struct{})
++	cancel := fadeCancel
+ 	go func() {
+ 		defer close(done)
+-		fadeBacklight(100, 2*time.Second)
++		fadeBacklight(100, 2*time.Second, cancel)
+ 	}()
+ 
+ 	time.Sleep(60 * time.Millisecond) // let at least one step land
+ 	fadeMu.Lock()
+ 	close(fadeCancel)
++	fadeCancel = make(chan struct{})
+ 	fadeMu.Unlock()
+ 
+ 	select {
+@@ -290,6 +298,11 @@
+ 	case <-time.After(time.Second):
+ 		t.Fatal("fadeBacklight did not stop after cancel")
+ 	}
++	before := utilCovReadFile(t, p)
++	fadeBacklight(100, 0, cancel)
++	if got := utilCovReadFile(t, p); got != before {
++		t.Fatalf("a cancelled fade changed the brightness from %q to %q", before, got)
++	}
+ 	mu.Lock()
+ 	stopped := lastLogical
+ 	mu.Unlock()
+@@ -514,12 +527,14 @@
+ 
+ 	dir := t.TempDir()
+ 	trigger := filepath.Join(dir, "movement_trigger")
++	var active bool
++	poll := func() { active = utilCovMovementKick(active) }
+ 
+ 	// Missing file: nothing happens.
+ 	utilCovMovementTriggerPath = filepath.Join(dir, "missing")
+ 	old := time.Now().Add(-time.Hour)
+ 	setActivity(old)
+-	utilCovMovementKick()
++	poll()
+ 	if !getActivity().Equal(old) {
+ 		t.Error("missing trigger file changed lastActivity")
+ 	}
+@@ -529,29 +544,45 @@
+ 	if err := os.WriteFile(trigger, []byte("0\n"), 0o644); err != nil {
+ 		t.Fatal(err)
+ 	}
+-	utilCovMovementKick()
++	poll()
+ 	if !getActivity().Equal(old) {
+ 		t.Error("trigger \"0\" changed lastActivity")
+ 	}
+ 
+-	// "1" with a stale timer: pulled up to ~now-2s.
++	// "1" starts the timer from the first sample, including for short timeouts.
+ 	if err := os.WriteFile(trigger, []byte("1\n"), 0o644); err != nil {
+ 		t.Fatal(err)
+ 	}
+-	utilCovMovementKick()
+-	if age := time.Since(getActivity()); age > 3*time.Second {
++	poll()
++	if age := time.Since(getActivity()); age > time.Second {
+ 		t.Errorf("movement did not refresh lastActivity (age %v)", age)
++	}
++	setActivity(old)
++	poll()
++	if !getActivity().Equal(old) {
++		t.Error("a held movement flag refreshed the timer twice")
++	}
++	if err := os.WriteFile(trigger, []byte("0\n"), 0o644); err != nil {
++		t.Fatal(err)
+ 	}
++	poll()
++	if err := os.WriteFile(trigger, []byte("1\n"), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	poll()
++	if getActivity().Equal(old) {
++		t.Error("a second movement after the flag cleared did not restart the timer")
++	}
+ 
+ 	t.Setenv("PCAT2_WAKE_ON_MOVEMENT", "0")
+ 	setActivity(old)
+-	utilCovMovementKick()
++	poll()
+ 	if !getActivity().Equal(old) {
+ 		t.Error("movement changed lastActivity with wake disabled")
+ 	}
+ 
+ 	t.Setenv("PCAT2_WAKE_ON_MOVEMENT", "1")
+-	utilCovMovementKick()
++	poll()
+ 	if age := time.Since(getActivity()); age > 3*time.Second {
+ 		t.Errorf("movement did not refresh lastActivity after enabling wake (age %v)", age)
+ 	}
+@@ -559,7 +590,7 @@
+ 	// "1" with fresh activity: the timer never moves backwards.
+ 	fresh := time.Now()
+ 	setActivity(fresh)
+-	utilCovMovementKick()
++	poll()
+ 	if getActivity().Before(fresh) {
+ 		t.Error("movement moved lastActivity backwards")
+ 	}
