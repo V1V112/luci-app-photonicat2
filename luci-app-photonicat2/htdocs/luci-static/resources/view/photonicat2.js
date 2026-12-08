@@ -8,6 +8,7 @@
 var status = rpc.declare({ object: 'photonicat2', method: 'status', reject: true });
 var service = rpc.declare({ object: 'photonicat2', method: 'service', params: ['name', 'action'], reject: true });
 var chargeLimit = rpc.declare({ object: 'photonicat2', method: 'charge_limit', params: ['limit'], reject: true });
+var fanSettings = rpc.declare({ object: 'photonicat2', method: 'fan_settings', params: ['mode', 'level'], reject: true });
 var displaySettings = rpc.declare({ object: 'photonicat2', method: 'display_settings', params: ['brightness', 'sms', 'batterySeconds', 'dcSeconds',
 	'minBrightness', 'smsLimit', 'pingSite0', 'pingType0', 'pingSite1', 'pingType1', 'theme', 'movementWake'], reject: true });
 var nextPage = rpc.declare({ object: 'photonicat2', method: 'next_page', reject: true });
@@ -38,8 +39,15 @@ var errors = {
 	restart_failed: _('配置已保存，副屏重启失败，请查看系统日志。'),
 	lock_failed: _('无法打开或锁定管理接口的写入锁，请查看系统日志。'),
 	backend_unavailable: _('设备管理接口发生内部错误，请查看系统日志中的 luci-photonicat2。'),
-	busy: _('有另一项管理操作正在执行，请稍后重试。')
+	busy: _('有另一项管理操作正在执行，请稍后重试。'),
+	invalid_fan_settings: _('请选择有效的风扇模式和档位。'),
+	fan_unavailable: _('未找到光影猫二代风扇的档位接口。'),
+	fan_kernel_managed: _('风扇当前由内核温控管理。'),
+	fan_service_unavailable: _('风扇控制需要运行配套版本的电源管理服务。'),
+	fan_apply_unconfirmed: _('风扇设置已保存，驱动档位暂未确认。服务将继续尝试应用。')
 };
+
+var fanModes = { system: _('系统温控'), auto: _('自动调速'), manual: _('手动档位') };
 
 function check(reply) {
 	if (!reply || reply.ok !== true)
@@ -78,14 +86,13 @@ return view.extend({
 		var editable = L.hasViewPermission() === true;
 		var powerPanel = powerControls.create(editable);
 		var state, busy = false, refreshInFlight = null;
-		var edited = { power: false, display: false };
+		var edited = { power: false, fan: false, display: false };
 		var buttons = [];
 		var notice = E('p', { 'role': 'status', 'aria-live': 'polite' }, _('正在读取状态…'));
 		var powerState = E('span');
 		var displayState = E('span');
 		var battery = E('span');
 		var supply = E('span');
-		var temperature = E('span');
 		var currentLimit = E('span');
 		var effectiveBrightness = E('span');
 		var actualBrightness = E('span');
@@ -93,6 +100,12 @@ return view.extend({
 		var cellularSignal = E('span', {}, '—');
 		var signalSources = { nr: 'NR', lte: 'LTE', lte_anchor: _('LTE 锚点') };
 		var limit = entry('pcat2-charge-limit', 50, 100);
+		var fanCurrentMode = E('span'), fanRPM = E('span'), fanLevel = E('span');
+		var fanTemperature = E('span');
+		var fanState = E('p', { role: 'status', 'aria-live': 'polite' });
+		var fanMode = select('pcat2-fan-mode', [['auto', fanModes.auto], ['manual', fanModes.manual]]);
+		var fanManualLevel = entry('pcat2-fan-level', 0, 9);
+		var fanLevelRow = row(_('手动档位'), fanManualLevel, fanManualLevel.id);
 		var brightness = entry('pcat2-max-brightness', 0, 100);
 		var batterySeconds = entry('pcat2-battery-seconds', 1, maxDimmerSeconds);
 		var dcSeconds = entry('pcat2-dc-seconds', 1, maxDimmerSeconds);
@@ -143,6 +156,11 @@ return view.extend({
 			});
 		} }, _('刷新预览'));
 		limit.addEventListener('input', function() { edited.power = true; });
+		fanMode.addEventListener('change', function() {
+			edited.fan = true;
+			setControls();
+		});
+		fanManualLevel.addEventListener('input', function() { edited.fan = true; });
 		displayInputs.forEach(function(input) {
 			input.placeholder = _('留空使用副屏原配置');
 			input.addEventListener('input', function() { edited.display = true; });
@@ -155,11 +173,17 @@ return view.extend({
 		sms.addEventListener('change', function() { edited.display = true; });
 		movementWake.addEventListener('change', function() { edited.display = true; });
 
+		function canSetFan(report) {
+			return report.manager.running && report.fan && report.fan.available && !report.fan.kernelManaged;
+		}
+
 		function setControls() {
 			buttons.forEach(function(item) {
 				item.node.disabled = busy || !editable || !state || !item.allowed(state);
 			});
 			limit.disabled = busy || !editable || !state || !state.manager.running;
+			fanMode.disabled = fanManualLevel.disabled = busy || !editable || !state || !canSetFan(state);
+			fanLevelRow.hidden = fanMode.value !== 'manual';
 			displayInputs.concat(sms).forEach(function(input) { input.disabled = busy || !editable || !state; });
 			Object.values(advanced).forEach(function(input) {
 				input.disabled = busy || !editable || !state || !state.display.managedSettings;
@@ -182,6 +206,29 @@ return view.extend({
 
 		function value(raw, unit, scale) {
 			return typeof raw === 'number' ? (scale ? (raw / scale).toFixed(2) : String(raw)) + unit : '—';
+		}
+
+		function updateFan(fan, boardTemperature) {
+			fan = fan || {};
+			fanCurrentMode.textContent = fan.kernelManaged ? fanModes.system : (fanModes[fan.mode] || '—');
+			fanRPM.textContent = value(fan.rpm, ' RPM');
+			fanTemperature.textContent = typeof fan.temperature === 'number' ?
+				value(fan.temperature, ' °C', 1000) : value(boardTemperature, ' °C');
+			fanLevel.textContent = typeof fan.level === 'number' ? fan.level + ' / ' + fan.maximum : '—';
+
+			if (!fan.mode) fanState.textContent = errors.fan_service_unavailable;
+			else if (!fan.available) fanState.textContent = errors.fan_unavailable;
+			else if (fan.kernelManaged) fanState.textContent = errors.fan_kernel_managed;
+			else if (fan.applyFailed) fanState.textContent = errors.fan_apply_unconfirmed;
+			else if (fan.protection) fanState.textContent = _('温控保护生效，驱动档位已提高到最高档。');
+			else fanState.textContent = '';
+
+			if (typeof fan.maximum === 'number') fanManualLevel.max = fan.maximum;
+			if (!edited.fan) {
+				fanMode.value = fan.mode === 'manual' ? 'manual' : 'auto';
+				fanManualLevel.value = fan.mode === 'system' || fan.manualLevel == null ?
+					Math.min(5, Number(fanManualLevel.max)) : fan.manualLevel;
+			}
 		}
 
 		function updateBacklight(display) {
@@ -208,8 +255,8 @@ return view.extend({
 				battery.textContent = value(power.battery, '%') + ' / ' + value(power.batteryMv, ' V', 1000);
 				supply.textContent = typeof power.onBattery === 'boolean' ?
 					(power.onBattery ? _('电池供电') : _('外部供电') + ' · ' + value(power.chargerMv, ' V', 1000)) : '—';
-				temperature.textContent = value(power.temperature, ' °C');
 				currentLimit.textContent = value(power.limit, '%');
+				updateFan(report.fan, power.temperature);
 				updateBacklight(report.display);
 				var signal = report.display.cellularSignal;
 				cellularSignal.textContent = signal && signalSources[signal.source] ?
@@ -242,7 +289,8 @@ return view.extend({
 			}).catch(function(err) {
 				if (state) state.manager.running = state.display.running = null;
 				powerState.textContent = displayState.textContent = _('状态未知');
-				[battery, supply, temperature, currentLimit, effectiveBrightness, actualBrightness, activeDimmer, cellularSignal].forEach(function(node) { node.textContent = '—'; });
+				updateFan(null);
+				[battery, supply, currentLimit, effectiveBrightness, actualBrightness, activeDimmer, cellularSignal].forEach(function(node) { node.textContent = '—'; });
 				if (!busy) {
 					notice.dataset.readError = '1';
 					notice.textContent = err.message;
@@ -298,6 +346,14 @@ return view.extend({
 			if (!Number.isInteger(number) || number < 50 || number > 100) throw new Error(errors.invalid_limit);
 			return chargeLimit(number);
 		}, _('已向电源管理器提交，当前上限以随后读数为准。'), 'power');
+		var fanButton = button(_('应用风扇设置'), canSetFan, function() {
+			var manual = fanMode.value === 'manual';
+			var level = fanManualLevel.valueAsNumber;
+			if (manual && (!Number.isInteger(level) || level < 0 || level > state.fan.maximum))
+				throw new Error(errors.invalid_fan_settings);
+			var savedLevel = state.fan.mode === 'system' ? Math.min(5, state.fan.maximum) : state.fan.manualLevel;
+			return fanSettings(fanMode.value, manual ? level : savedLevel);
+		}, _('风扇设置已保存，驱动档位已核对。'), 'fan');
 		var displayButton = button(_('保存副屏设置'), function() { return true; }, function() {
 			if (invalidNumber(brightness, 0, 100)) throw new Error(errors.invalid_brightness);
 			if (invalidNumber(batterySeconds, 1, maxDimmerSeconds) || invalidNumber(dcSeconds, 1, maxDimmerSeconds))
@@ -327,11 +383,26 @@ return view.extend({
 				row(_('服务操作'), serviceButtons('manager')),
 				row(_('电量 / 电池电压'), battery),
 				row(_('供电状态'), supply),
-				row(_('板温'), temperature),
 				row(_('当前充电上限'), currentLimit),
 				row(_('充电上限（%）'), [limit, ' ', chargeButton], limit.id)
 			]),
-			powerPanel.node
+			powerPanel.policyNode
+		]);
+		var deviceTab = E('div', { 'data-tab': 'device', 'data-tab-title': _('设备控制') }, [
+			powerPanel.deviceNode,
+			E('div', { 'class': 'cbi-section' }, [
+				E('h3', {}, _('风扇管理')),
+				row(_('当前模式'), fanCurrentMode),
+				row(_('主板温度'), fanTemperature),
+				row(_('风扇转速'), fanRPM),
+				row(_('当前档位'), fanLevel),
+				fanState,
+				row(_('调速模式'), fanMode, fanMode.id),
+				fanLevelRow,
+				E('p', { 'class': 'cbi-value-description' },
+					_('应用后由电源管理服务调速。高温或温度读数缺失时使用最高档。')),
+				fanButton
+			])
 		]);
 		var displayTab = E('div', { 'data-tab': 'display', 'data-tab-title': _('机身副屏') }, [
 			E('div', { 'class': 'cbi-section' }, [
@@ -361,9 +432,9 @@ return view.extend({
 		var page = E('div', { 'class': 'cbi-map' }, [
 			E('h2', {}, _('光影猫二代设备管理')),
 			notice,
-			E('div', {}, [powerTab, displayTab])
+			E('div', {}, [powerTab, deviceTab, displayTab])
 		]);
-		ui.tabs.initTabGroup([powerTab, displayTab]);
+		ui.tabs.initTabGroup([powerTab, deviceTab, displayTab]);
 		notice.dataset.readError = '1';
 		setControls();
 		refresh();

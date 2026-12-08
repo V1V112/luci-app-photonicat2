@@ -68,7 +68,8 @@ return baseclass.extend({
 	create: function(editable) {
 		var busy = false, current = {}, events = [];
 		var policyLoaded = false, devicesLoaded = false;
-		var notice = E('p', { role: 'status', 'aria-live': 'polite' });
+		var policyNotice = E('p', { role: 'status', 'aria-live': 'polite' });
+		var deviceNotice = E('p', { role: 'status', 'aria-live': 'polite' });
 		var mcu = E('span'), currentMode = E('span');
 		var currentLed = E('span'), currentBeeper = E('span');
 		var policyError = E('p'), deviceError = E('p'), otherEvents = E('p');
@@ -86,7 +87,8 @@ return baseclass.extend({
 		]);
 		var led = selection('pcat-power-led', deviceActions);
 		var beeper = selection('pcat-power-beeper', deviceActions);
-		var refreshButton = E('button', { type: 'button', 'class': 'cbi-button' }, _('刷新电源状态'));
+		var refreshPolicy = E('button', { type: 'button', 'class': 'cbi-button' }, _('刷新电源状态'));
+		var refreshDevices = E('button', { type: 'button', 'class': 'cbi-button' }, _('刷新指示灯和蜂鸣器状态'));
 		var policyButton = E('button', { type: 'button', 'class': 'cbi-button cbi-button-apply' }, _('应用策略'));
 		var deviceButton = E('button', { type: 'button', 'class': 'cbi-button cbi-button-apply' }, _('应用设备控制'));
 		var policyInputs = E('fieldset', {}, [row(_('选择电源模式'), mode, mode.id), carOptions, timerOptions, policyButton]);
@@ -101,7 +103,7 @@ return baseclass.extend({
 			deviceInputs.disabled = busy || !editable || !current.device;
 			deviceButton.disabled = led.value === 'keep' && beeper.value === 'keep';
 			addEvent.disabled = events.length >= 12;
-			refreshButton.disabled = busy;
+			refreshPolicy.disabled = refreshDevices.disabled = busy;
 		}
 
 		function addRule(rule) {
@@ -163,9 +165,15 @@ return baseclass.extend({
 		function run(action, resetPolicy, resetDevices) {
 			if (busy)
 				return;
+			function showFeedback(text) {
+				if (resetPolicy || !resetDevices)
+					policyNotice.textContent = text;
+				if (resetDevices || !resetPolicy)
+					deviceNotice.textContent = text;
+			}
 			busy = true;
 			updateControls();
-			notice.textContent = action ? _('正在应用并等待 MCU 确认…') : _('正在读取设备状态…');
+			showFeedback(action ? _('正在应用并等待 MCU 确认…') : _('正在读取设备状态…'));
 			var feedback = '', resetInputs = !action;
 			Promise.resolve().then(function() {
 				return action ? action().then(function(result) {
@@ -184,11 +192,11 @@ return baseclass.extend({
 				return status();
 			}).then(function(result) {
 				draw(result, resetPolicy && resetInputs, resetDevices && resetInputs);
-				notice.textContent = result && result.ok === true ? feedback :
-					[feedback, message(result && result.error)].filter(Boolean).join(' ');
+				showFeedback(result && result.ok === true ? feedback :
+					[feedback, message(result && result.error)].filter(Boolean).join(' '));
 			}).catch(function() {
 				draw(null, false, false);
-				notice.textContent = [feedback, message()].filter(Boolean).join(' ');
+				showFeedback([feedback, message()].filter(Boolean).join(' '));
 			}).finally(function() {
 				busy = false;
 				updateControls();
@@ -202,11 +210,12 @@ return baseclass.extend({
 			addRule({ action: 'startup', time: '', days: 127 }).focus();
 			updateControls();
 		});
-		refreshButton.addEventListener('click', function() { run(null, true, true); });
+		refreshPolicy.addEventListener('click', function() { run(null, true, false); });
+		refreshDevices.addEventListener('click', function() { run(null, false, true); });
 		policyButton.addEventListener('click', function() {
 			var selected = mode.value, seconds = selected === 'car' ? delay.valueAsNumber : 0;
 			if (selected === 'car' && (!delay.checkValidity() || !Number.isInteger(seconds))) {
-				notice.textContent = message('invalid_delay');
+				policyNotice.textContent = message('invalid_delay');
 				return;
 			}
 			var rules = selected === 'timer' ? events.map(function(entry) {
@@ -216,7 +225,7 @@ return baseclass.extend({
 				};
 			}) : [];
 			if (selected === 'timer' && (!rules.length || rules.some(function(rule) { return !rule.time || !rule.days; }))) {
-				notice.textContent = message('invalid_events');
+				policyNotice.textContent = message('invalid_events');
 				return;
 			}
 			run(function() { return applyPolicy(selected, seconds, JSON.stringify(rules)); }, true, false);
@@ -226,20 +235,18 @@ return baseclass.extend({
 			run(function() { return applyDevices(desiredLed, desiredBeeper); }, false, true);
 		});
 
-		var panel = E('div', {}, [
-			refreshButton, notice,
-			E('div', { 'class': 'cbi-section' }, [
-				E('h3', {}, _('电源策略')), row(_('当前电源模式'), currentMode),
-				row(_('MCU 固件'), mcu), policyError, policyInputs
-			]),
-			E('div', { 'class': 'cbi-section' }, [
-				E('h3', {}, _('设备控制')), row(_('电源指示灯状态'), currentLed),
-				row(_('蜂鸣器状态'), currentBeeper), deviceError, deviceInputs
-			])
+		var policyPanel = E('div', { 'class': 'cbi-section' }, [
+			E('h3', {}, _('电源策略')), row(_('当前电源模式'), currentMode),
+			row(_('MCU 固件'), mcu), refreshPolicy, policyNotice, policyError, policyInputs
+		]);
+		var devicePanel = E('div', { 'class': 'cbi-section' }, [
+			E('h3', {}, _('指示灯与蜂鸣器')), row(_('电源指示灯状态'), currentLed),
+			row(_('蜂鸣器状态'), currentBeeper), refreshDevices, deviceNotice, deviceError, deviceInputs
 		]);
 		run(null, true, true);
 		return {
-			node: panel,
+			policyNode: policyPanel,
+			deviceNode: devicePanel,
 			refresh: function() { run(null, false, false); }
 		};
 	}

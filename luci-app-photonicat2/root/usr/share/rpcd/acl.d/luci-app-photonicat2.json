@@ -5,7 +5,7 @@
 			"ubus": { "photonicat2": [ "status", "display_preview", "power_status" ] }
 		},
 		"write": {
-			"ubus": { "photonicat2": [ "service", "charge_limit", "display_settings", "next_page", "power_policy", "device_controls" ] }
+			"ubus": { "photonicat2": [ "service", "charge_limit", "display_settings", "next_page", "power_policy", "device_controls", "fan_settings" ] }
 		}
 	}
 }

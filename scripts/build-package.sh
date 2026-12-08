@@ -95,6 +95,7 @@ for name in "${suite[@]}"; do
   if [[ $name == luci-app-photonicat2 ]]; then
     grep -Fq 'go_get_status.json' "$scratch/payload"
     grep -Fq '"device_controls"' "$scratch/payload"
+    grep -Fq '"fan_settings"' "$scratch/payload"
     for view in photonicat2 photonicat2-power; do
       view_path="./www/luci-static/resources/view/$view.js"
       if [[ $format == ipk ]]; then
@@ -113,6 +114,9 @@ for name in "${suite[@]}"; do
       fi
     done
   else
+    if [[ $name == pcat-manager ]]; then
+      grep -aFq 'luci-fan-set' "$scratch/payload"
+    fi
     readelf -h "$scratch/payload" > "$scratch/elf-header"
     grep -Eq 'Machine:[[:space:]]+AArch64' "$scratch/elf-header"
   fi

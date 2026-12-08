@@ -1,0 +1,504 @@
+--- a/src/common.h
++++ b/src/common.h
+@@ -2,6 +2,7 @@
+ #define HAVE_PCAT_COMMON_H
+ 
+ #include <glib.h>
++#include "fan-control.h"
+ 
+ G_BEGIN_DECLS
+ 
+@@ -86,6 +87,8 @@
+      * startup and whenever it detects the MCU restarted. 0 = never set by
+      * the user, in which case the daemon leaves the MCU alone. */
+     guint charge_threshold;
++    PCatFanMode fan_mode;
++    guint fan_level;
+ 
+     gchar *modem_dial_apn;
+     gchar *modem_dial_user;
+--- a/src/main.c
++++ b/src/main.c
+@@ -393,6 +393,13 @@
+         uconfig_data->charge_threshold = 0;
+     }
+ 
++    iv = g_key_file_get_integer(keyfile, "Fan", "Mode", NULL);
++    uconfig_data->fan_mode = (iv==PCAT_FAN_AUTO || iv==PCAT_FAN_MANUAL) ?
++        iv : PCAT_FAN_SYSTEM;
++    iv = g_key_file_get_integer(keyfile, "Fan", "Level", &error);
++    uconfig_data->fan_level = (error==NULL && iv >= 0 && iv <= 9) ? iv : 5;
++    g_clear_error(&error);
++
+     g_free(uconfig_data->modem_dial_apn);
+     sv = g_key_file_get_string(keyfile, "Modem", "APN", NULL);
+     if(sv!=NULL && *sv!='\0')
+@@ -522,6 +529,12 @@
+     {
+         g_key_file_set_integer(keyfile, "General", "ChargeThreshold",
+             uconfig_data->charge_threshold);
++    }
++
++    if(uconfig_data->fan_mode!=PCAT_FAN_SYSTEM)
++    {
++        g_key_file_set_integer(keyfile, "Fan", "Mode", uconfig_data->fan_mode);
++        g_key_file_set_integer(keyfile, "Fan", "Level", uconfig_data->fan_level);
+     }
+ 
+     if(uconfig_data->modem_dial_apn!=NULL)
+--- a/src/pmu-manager.c
++++ b/src/pmu-manager.c
+@@ -2176,6 +2176,8 @@
+     }
+ 
+     pcat_pmu_pm_status_get(pmu_data);
++    if(pcat_main_is_pmu_only())
++        pcat_fan_control_tick();
+ 
+     /* Refresh battery info every 5 minutes. Capacity is only re-learned after a
+      * full discharge and the cycle count ticks about once a day, so this is
+@@ -2617,6 +2619,9 @@
+         g_pcat_pmu_manager_data.check_timeout_id = 0;
+     }
+ 
++    if(pcat_main_is_pmu_only())
++        pcat_fan_control_stop();
++
+     pcat_pmu_pm_dev_close(&g_pcat_pmu_manager_data);
+ 
+     if(g_pcat_pmu_manager_data.dev_write_current_command_data!=NULL)
+--- a/src/controller.c
++++ b/src/controller.c
+@@ -2536,8 +2536,75 @@
+     json_object_put(response);
+ }
+ 
++static void pcat_controller_command_luci_fan_func(
++    PCatControllerData *ctrl_data,
++    PCatControllerConnectionData *connection_data,
++    const gchar *command, struct json_object *root)
++{
++    const gchar *modes[] = { "system", "auto", "manual" };
++    struct json_object *response = json_object_new_object();
++    struct json_object *mode_field, *level_field;
++    PCatFanStatus status;
++    PCatFanResult code = PCAT_FAN_UNAVAILABLE;
++    const gchar *mode;
++    gint64 level;
++
++    if(pcat_main_is_pmu_only() && g_str_equal(command, "luci-fan-get"))
++    {
++        pcat_fan_control_status(&status);
++        json_object_object_add(response, "mode", json_object_new_string(modes[status.mode]));
++        json_object_object_add(response, "manualLevel", json_object_new_int(status.manual_level));
++        json_object_object_add(response, "available", json_object_new_boolean(status.available));
++        json_object_object_add(response, "kernelManaged", json_object_new_boolean(status.kernel_managed));
++        json_object_object_add(response, "protection", json_object_new_boolean(status.protected));
++        json_object_object_add(response, "applyFailed", json_object_new_boolean(status.apply_failed));
++        if(status.level >= 0)
++            json_object_object_add(response, "level", json_object_new_int(status.level));
++        if(status.maximum >= 0)
++            json_object_object_add(response, "maximum", json_object_new_int(status.maximum));
++        if(status.rpm >= 0)
++            json_object_object_add(response, "rpm", json_object_new_int(status.rpm));
++        if(status.temperature_valid)
++            json_object_object_add(response, "temperature", json_object_new_int(status.temperature));
++        code = PCAT_FAN_OK;
++    }
++    else if(pcat_main_is_pmu_only())
++    {
++        code = PCAT_FAN_INVALID;
++        if(json_object_object_get_ex(root, "mode", &mode_field) &&
++           json_object_is_type(mode_field, json_type_string) &&
++           json_object_object_get_ex(root, "level", &level_field) &&
++           json_object_is_type(level_field, json_type_int))
++        {
++            mode = json_object_get_string(mode_field);
++            level = json_object_get_int64(level_field);
++            if(level >= 0 && level <= 9)
++            {
++                if(g_str_equal(mode, "auto"))
++                    code = pcat_fan_control_set(PCAT_FAN_AUTO, level);
++                else if(g_str_equal(mode, "manual"))
++                    code = pcat_fan_control_set(PCAT_FAN_MANUAL, level);
++            }
++        }
++    }
++
++    json_object_object_add(response, "command", json_object_new_string(command));
++    json_object_object_add(response, "code", json_object_new_int(code));
++    pcat_controller_unix_socket_output_json_push(ctrl_data, connection_data,
++        response);
++    json_object_put(response);
++}
++
+ static PCatControllerCommandData g_pcat_controller_command_list[] =
+ {
++    {
++        .command = "luci-fan-get",
++        .callback = pcat_controller_command_luci_fan_func
++    },
++    {
++        .command = "luci-fan-set",
++        .callback = pcat_controller_command_luci_fan_func
++    },
+     {
+         .command = "luci-power-policy-set",
+         .callback = pcat_controller_command_schedule_power_event_set_func
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -2,14 +2,16 @@
+     'main.c',
+     'pmu-manager.c',
+     'modem-manager.c',
+-    'controller.c'
++    'controller.c',
++    'fan-control.c'
+ ]
+ 
+ pcat_headers = [
+     'common.h',
+     'pmu-manager.h',
+     'modem-manager.h',
+-    'controller.h'
++    'controller.h',
++    'fan-control.h'
+ ]
+ 
+ executable('pcat-manager',
+--- /dev/null
++++ b/src/fan-control.c
+@@ -0,0 +1,289 @@
++#include <glob.h>
++#include <limits.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "common.h"
++#include "fan-control.h"
++
++#ifndef PCAT_FAN_SYSFS
++#define PCAT_FAN_SYSFS "/sys/class"
++#endif
++
++#define FAN_TEMPERATURE_HIGH 60000
++#define FAN_TEMPERATURE_RECOVERY 57000
++#define FAN_CONTROL_INTERVAL (3 * G_USEC_PER_SEC)
++#define FAN_REASSERT_INTERVAL (15 * G_USEC_PER_SEC)
++
++static gboolean protection_active;
++static gboolean apply_failed;
++static gint64 last_tick;
++static gint64 last_write;
++
++static gchar *find_device(const gchar *root, const gchar *prefix,
++    const gchar *attribute, const gchar *expected)
++{
++    GDir *dir = g_dir_open(root, 0, NULL);
++    const gchar *entry;
++    gchar *result = NULL;
++
++    if(dir==NULL)
++        return NULL;
++
++    while((entry = g_dir_read_name(dir))!=NULL)
++    {
++        gchar *path, *name, *contents = NULL;
++
++        if(!g_str_has_prefix(entry, prefix))
++            continue;
++        path = g_build_filename(root, entry, NULL);
++        name = g_build_filename(path, attribute, NULL);
++        if(g_file_get_contents(name, &contents, NULL, NULL) &&
++           g_str_equal(g_strstrip(contents), expected))
++            result = g_strdup(path);
++        g_free(contents);
++        g_free(name);
++        g_free(path);
++        if(result!=NULL)
++            break;
++    }
++
++    g_dir_close(dir);
++    return result;
++}
++
++static gboolean read_value(const gchar *root, const gchar *attribute,
++    gint *value)
++{
++    gchar *path;
++    FILE *file;
++    gboolean valid;
++
++    if(root==NULL)
++        return FALSE;
++    path = g_build_filename(root, attribute, NULL);
++    file = fopen(path, "r");
++    g_free(path);
++    if(file==NULL)
++        return FALSE;
++    valid = fscanf(file, "%d", value)==1;
++    fclose(file);
++    return valid;
++}
++
++/* A kernel cooling map refers to this device through a thermal zone's cdev
++ * symlink. Writing the same device from userspace would race the governor. */
++static gboolean fan_bound_to_thermal_zone(const gchar *device)
++{
++    gchar target[PATH_MAX], linked[PATH_MAX];
++    glob_t paths = {0};
++    gboolean bound = FALSE;
++    guint i;
++
++    if(realpath(device, target)==NULL)
++        return TRUE;
++
++    switch(glob(PCAT_FAN_SYSFS "/thermal/thermal_zone*/cdev[0-9]*",
++        0, NULL, &paths))
++    {
++        case 0:
++            for(i=0;i<paths.gl_pathc;i++)
++            {
++                if(realpath(paths.gl_pathv[i], linked)!=NULL &&
++                   g_str_equal(target, linked))
++                {
++                    bound = TRUE;
++                    break;
++                }
++            }
++            break;
++        case GLOB_NOMATCH:
++            break;
++        default:
++            bound = TRUE;
++            break;
++    }
++
++    globfree(&paths);
++    return bound;
++}
++
++/* On success, returns the cooling device directory for any subsequent write. */
++static gchar *fan_snapshot(PCatFanStatus *status, gboolean read_rpm)
++{
++    const PCatManagerUserConfigData *config = pcat_main_user_config_data_get();
++    gchar *fan, *hwmon;
++    gint value;
++
++    *status = (PCatFanStatus) {
++        .mode = config->fan_mode,
++        .manual_level = config->fan_level,
++        .level = -1,
++        .maximum = -1,
++        .rpm = -1,
++        .protected = protection_active,
++        .apply_failed = apply_failed
++    };
++
++    fan = find_device(PCAT_FAN_SYSFS "/thermal", "cooling_device",
++        "type", "pcat-pm-fan");
++    if(read_value(fan, "max_state", &value) && value > 0 && value <= 9)
++        status->maximum = value;
++    if(read_value(fan, "cur_state", &value) && value >= 0 &&
++       value <= status->maximum)
++        status->level = value;
++    status->available = status->level >= 0;
++    status->kernel_managed = status->available && fan_bound_to_thermal_zone(fan);
++
++    hwmon = find_device(PCAT_FAN_SYSFS "/hwmon", "hwmon", "name",
++        "pcat_pm_hwmon_temp_mb");
++    if(read_value(hwmon, "temp1_input", &value) && value >= -20000 &&
++       value <= 125000)
++    {
++        status->temperature = value;
++        status->temperature_valid = TRUE;
++    }
++    g_free(hwmon);
++
++    if(read_rpm)
++    {
++        hwmon = find_device(PCAT_FAN_SYSFS "/hwmon", "hwmon", "name",
++            "pcat_pm_hwmon_speed_fan");
++        if(read_value(hwmon, "fan1_input", &value) && value >= 0)
++            status->rpm = value;
++        g_free(hwmon);
++    }
++
++    return fan;
++}
++
++void pcat_fan_control_status(PCatFanStatus *status)
++{
++    g_free(fan_snapshot(status, TRUE));
++}
++
++static gint fan_target(const PCatFanStatus *status, PCatFanMode mode, guint level)
++{
++    gint charger, start;
++
++    if(!status->temperature_valid || status->temperature>=FAN_TEMPERATURE_HIGH)
++        protection_active = TRUE;
++    else if(status->temperature<=FAN_TEMPERATURE_RECOVERY)
++        protection_active = FALSE;
++
++    if(protection_active)
++        return status->maximum;
++    if(mode==PCAT_FAN_MANUAL)
++        return MIN((gint)level, status->maximum);
++
++    /* Photonicat 2's smart-cool thresholds. Treat missing supply data as
++     * external power so cooling starts earlier in that case. */
++    start = read_value(PCAT_FAN_SYSFS "/power_supply/charger", "online",
++        &charger) && charger==0 ? 48 : 43;
++    return CLAMP(status->temperature / 1000 - start + 1, 0, status->maximum);
++}
++
++static gboolean fan_apply(const gchar *fan, gint level)
++{
++    gchar *path = g_build_filename(fan, "cur_state", NULL);
++    FILE *file = fopen(path, "w");
++    gboolean written = FALSE;
++    gint actual;
++
++    g_free(path);
++    if(file!=NULL)
++    {
++        written = fprintf(file, "%d\n", level) > 0;
++        if(fclose(file)!=0)
++            written = FALSE;
++    }
++
++    if(!written || !read_value(fan, "cur_state", &actual) || actual!=level)
++    {
++        if(!apply_failed)
++            g_warning("Photonicat fan cooling state %d could not be verified", level);
++        apply_failed = TRUE;
++        return FALSE;
++    }
++
++    apply_failed = FALSE;
++    last_write = g_get_monotonic_time();
++    return TRUE;
++}
++
++PCatFanResult pcat_fan_control_set(PCatFanMode mode, guint level)
++{
++    PCatManagerUserConfigData *config = pcat_main_user_config_data_get();
++    PCatFanStatus status;
++    g_autofree gchar *fan = fan_snapshot(&status, FALSE);
++
++    if(mode!=PCAT_FAN_AUTO && mode!=PCAT_FAN_MANUAL)
++        return PCAT_FAN_INVALID;
++    if(!status.available)
++        return PCAT_FAN_UNAVAILABLE;
++    if(status.kernel_managed)
++        return PCAT_FAN_KERNEL_MANAGED;
++    if(level>(guint)status.maximum)
++        return PCAT_FAN_INVALID;
++
++    if(config->fan_mode!=mode || config->fan_level!=level)
++    {
++        const PCatFanMode old_mode = config->fan_mode;
++        const guint old_level = config->fan_level;
++        const gboolean was_dirty = config->dirty;
++
++        config->fan_mode = mode;
++        config->fan_level = level;
++        config->dirty = TRUE;
++        if(!pcat_main_user_config_data_sync())
++        {
++            config->fan_mode = old_mode;
++            config->fan_level = old_level;
++            config->dirty = was_dirty;
++            return PCAT_FAN_CONFIG_FAILED;
++        }
++    }
++
++    if(!fan_apply(fan, fan_target(&status, mode, level)))
++        return PCAT_FAN_APPLY_UNCONFIRMED;
++
++    return PCAT_FAN_OK;
++}
++
++void pcat_fan_control_tick(void)
++{
++    const PCatManagerUserConfigData *config = pcat_main_user_config_data_get();
++    PCatFanStatus status;
++    g_autofree gchar *fan = NULL;
++    const gint64 now = g_get_monotonic_time();
++    gint target;
++
++    if(config->fan_mode==PCAT_FAN_SYSTEM || now - last_tick < FAN_CONTROL_INTERVAL)
++        return;
++
++    last_tick = now;
++    fan = fan_snapshot(&status, FALSE);
++    if(!status.available || status.kernel_managed)
++        return;
++
++    target = fan_target(&status, config->fan_mode, config->fan_level);
++    /* The MCU may restart independently while the kernel level is cached. */
++    if(apply_failed || target!=status.level || now - last_write>=FAN_REASSERT_INTERVAL)
++        fan_apply(fan, target);
++}
++
++void pcat_fan_control_stop(void)
++{
++    PCatFanStatus status;
++    g_autofree gchar *fan = NULL;
++
++    if(pcat_main_user_config_data_get()->fan_mode==PCAT_FAN_SYSTEM)
++        return;
++
++    /* A manual duty write has no documented release command. Leave cooling
++     * at maximum when the process will no longer be supervising temperature. */
++    fan = fan_snapshot(&status, FALSE);
++    if(status.available && !status.kernel_managed)
++        fan_apply(fan, status.maximum);
++}
+--- /dev/null
++++ b/src/fan-control.h
+@@ -0,0 +1,41 @@
++#ifndef _PCAT_FAN_CONTROL_H_
++#define _PCAT_FAN_CONTROL_H_
++
++#include <glib.h>
++
++/* Only the two opt-in modes write to the cooling device. */
++typedef enum {
++    PCAT_FAN_SYSTEM,
++    PCAT_FAN_AUTO,
++    PCAT_FAN_MANUAL
++} PCatFanMode;
++
++typedef enum {
++    PCAT_FAN_OK,
++    PCAT_FAN_INVALID,
++    PCAT_FAN_UNAVAILABLE,
++    PCAT_FAN_KERNEL_MANAGED,
++    PCAT_FAN_CONFIG_FAILED,
++    PCAT_FAN_APPLY_UNCONFIRMED
++} PCatFanResult;
++
++typedef struct {
++    PCatFanMode mode;
++    guint manual_level;
++    gint level;
++    gint maximum;
++    gint rpm;
++    gint temperature;
++    gboolean temperature_valid;
++    gboolean available;
++    gboolean kernel_managed;
++    gboolean protected;
++    gboolean apply_failed;
++} PCatFanStatus;
++
++void pcat_fan_control_status(PCatFanStatus *status);
++PCatFanResult pcat_fan_control_set(PCatFanMode mode, guint level);
++void pcat_fan_control_tick(void);
++void pcat_fan_control_stop(void);
++
++#endif

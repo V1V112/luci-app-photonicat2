@@ -1,7 +1,7 @@
 #!/usr/bin/lua
 
 if arg[1] == 'list' then
-	print([[{"status":{},"service":{"name":"","action":""},"charge_limit":{"limit":0},"display_settings":{"brightness":"","sms":"","batterySeconds":"","dcSeconds":"","minBrightness":"","smsLimit":"","pingSite0":"","pingType0":"","pingSite1":"","pingType1":"","theme":"","movementWake":true},"next_page":{},"display_preview":{},"power_status":{},"power_policy":{"mode":"","delay":0,"events":""},"device_controls":{"led":"","beeper":""}}]])
+	print([[{"status":{},"service":{"name":"","action":""},"charge_limit":{"limit":0},"display_settings":{"brightness":"","sms":"","batterySeconds":"","dcSeconds":"","minBrightness":"","smsLimit":"","pingSite0":"","pingType0":"","pingSite1":"","pingType1":"","theme":"","movementWake":true},"next_page":{},"display_preview":{},"power_status":{},"power_policy":{"mode":"","delay":0,"events":""},"device_controls":{"led":"","beeper":""},"fan_settings":{"mode":"","level":0}}]])
 	return
 end
 
@@ -166,6 +166,7 @@ local function status(_, cursor, conn)
 		display[setting.field] = cursor:get(services.display, 'main', setting.option) or ''
 	end
 	local power = {}
+	local fan
 	if manager.running then
 		local report = pmu('pmu-status')
 		if report and type(report['battery-voltage']) == 'number' and report['battery-voltage'] > 0 then
@@ -183,6 +184,7 @@ local function status(_, cursor, conn)
 		if limit and type(limit.value) == 'number' and limit.value >= 50 and limit.value <= 100 then
 			power.limit = limit.value
 		end
+		fan = pmu('luci-fan-get')
 	end
 	if display.running then
 		local active = displayCall('status')
@@ -201,7 +203,7 @@ local function status(_, cursor, conn)
 			display.effectiveBrightness = active.max_brightness
 		end
 	end
-	return { ok = true, manager = manager, display = display, power = power }
+	return { ok = true, manager = manager, display = display, power = power, fan = fan }
 end
 
 local function controlService(data, cursor)
@@ -632,7 +634,22 @@ local function setDeviceControls(data)
 	return { ok = true, device = fresh }
 end
 
+local function setFanSettings(data)
+	local level = data.level
+	if (data.mode ~= 'auto' and data.mode ~= 'manual') or type(level) ~= 'number' or
+		level % 1 ~= 0 or level < 0 or level > 9 then
+		return failure('invalid_fan_settings')
+	end
+	local result, code = pmu('luci-fan-set', { mode = data.mode, level = level })
+	if result then return { ok = true } end
+
+	local errors = { [1] = 'invalid_fan_settings', [2] = 'fan_unavailable', [3] = 'fan_kernel_managed',
+		[4] = 'config_failed', [5] = 'fan_apply_unconfirmed' }
+	return failure(errors[code] or 'fan_service_unavailable')
+end
+
 local methods = {
+	fan_settings = setFanSettings,
 	power_status = powerStatus,
 	power_policy = setPowerPolicy,
 	device_controls = setDeviceControls,
