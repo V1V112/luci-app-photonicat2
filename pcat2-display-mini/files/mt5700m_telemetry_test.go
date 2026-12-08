@@ -6,6 +6,7 @@ import (
 	"image"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -41,6 +42,7 @@ sysmode=NR
 sysmode=LTE
 ca_mode=EN-DC + CA
 dc_active=1
+ca_active=1
 `))
 	status["carrier_count"] = "3"
 	status["carrier_1"] = "LTE|B3|100"
@@ -52,7 +54,8 @@ dc_active=1
 	publishMT5700MStatus(status)
 	for key, value := range map[string]any{
 		"ModemValid": true, "ModemModel": "MT5700M-CN", "ISPName": "CHN-UNiCOM",
-		"SimState": "Yes", "CellGeneration": "5", "ModemNetworkInfo": "5G NSA B3+n78",
+		"SimState": "Yes", "CellGeneration": "5", "MT5700MCellLabel": "5G",
+		"ModemNetworkInfo": "5G NSA B3+n78+n78",
 	} {
 		checkDisplayValue(t, key, value)
 	}
@@ -70,6 +73,118 @@ dc_active=1
 	publishMT5700MStatus(map[string]string{"connected": "0"})
 	checkDisplayValue(t, "ModemValid", false)
 	checkDisplayValue(t, "ModemModel", nil)
+	checkDisplayValue(t, "MT5700MCellLabel", nil)
+	checkDisplayValue(t, "MT5700MCarriers", nil)
+}
+
+func TestMT5700MRadioTransitions(t *testing.T) {
+	restoreDisplayValues(t)
+	now := time.Now().Truncate(time.Second)
+	globalData.Store("MT5700MRegistrationMode", "4G")
+	const lteCA = `carrier_count=2
+carrier_1=LTE|B3|100|1842.50|20.0|18100|1747.50|20.0
+carrier_2=LTE|B3|200|1852.50|10.0|18200|1757.50|10.0
+ca_mode=LTE-CA
+ca_active=1
+`
+	radio := func(output string, sampledAt, readAt time.Time) {
+		publishMT5700MRadio(parseMT5700MFields([]byte(output+"snapshot_at="+strconv.FormatInt(sampledAt.Unix(), 10)+"\n")), mt5700mRadioMaxAge, readAt)
+	}
+	radio(lteCA, now, now)
+	checkDisplayValue(t, "MT5700MCellLabel", "4G+")
+	checkDisplayValue(t, "ModemNetworkInfo", "4G B3+B3")
+
+	// A busy gateway can replay the same snapshot or return an incomplete one.
+	radio("carrier_count=2\ncarrier_1=LTE|B3|100\n", now.Add(15*time.Second), now.Add(15*time.Second))
+	checkDisplayValue(t, "MT5700MCellLabel", "4G+")
+	radio(lteCA, now, now.Add(46*time.Second))
+	checkDisplayValue(t, "MT5700MCellLabel", "4G")
+	checkDisplayValue(t, "ModemNetworkInfo", "4G")
+
+	const endc = `carrier_count=2
+carrier_1=LTE|B3|100
+carrier_2=NR|n78|200
+ca_mode=EN-DC
+dc_active=1
+ca_active=0
+`
+	now = now.Add(time.Minute)
+	radio(endc, now, now)
+	checkDisplayValue(t, "MT5700MCellLabel", "5G")
+	checkDisplayValue(t, "ModemNetworkInfo", "5G NSA B3+n78")
+	const nrCA = `carrier_count=2
+carrier_1=NR|n78|200
+carrier_2=NR|n41|300
+ca_mode=NR-CA
+ca_active=1
+`
+	now = now.Add(15 * time.Second)
+	globalData.Store("MT5700MRegistrationMode", "5G SA")
+	radio(nrCA, now, now)
+	checkDisplayValue(t, "MT5700MCellLabel", "5G")
+	checkDisplayValue(t, "ModemNetworkInfo", "5G SA n78+n41")
+	const single = "carrier_count=1\ncarrier_1=NR|n78|200\nca_mode=NR\nca_active=0\n"
+	now = now.Add(15 * time.Second)
+	radio(single, now, now)
+	radio(nrCA, now.Add(-15*time.Second), now)
+	checkDisplayValue(t, "MT5700MCellLabel", "5G")
+	checkDisplayValue(t, "ModemNetworkInfo", "5G SA n78")
+}
+
+func TestMT5700M5GARequiresReportedMode(t *testing.T) {
+	restoreDisplayValues(t)
+	status := map[string]string{
+		"connected": "1", "sysmode": "NR", "ca_mode": "NR-CA", "ca_active": "1",
+		"carrier_count": "2", "carrier_1": "NR|n78|200", "carrier_2": "NR|n41|300",
+	}
+	publishMT5700MStatus(status)
+	checkDisplayValue(t, "MT5700MCellLabel", "5G")
+
+	status["sysmode_detail"] = "5G-A"
+	publishMT5700MStatus(status)
+	checkDisplayValue(t, "MT5700MCellLabel", "5GA")
+	checkDisplayValue(t, "CellGeneration", "5")
+	checkDisplayValue(t, "ModemNetworkInfo", "5G n78+n41")
+
+	status["sysmode_detail"] = "NR-5GC"
+	publishMT5700MStatus(status)
+	checkDisplayValue(t, "MT5700MCellLabel", "5G")
+}
+
+func TestMT5700MTopBarAggregation(t *testing.T) {
+	t.Setenv("PCAT2_MODEM_SOURCE", "mt5700m")
+	drawCovSetup(t)
+	drawCovSaveSendState(t)
+	restoreDisplayValues(t)
+	globalData.Store("ActiveEgress", "mobile")
+	oldLoc := displayLoc.Load()
+	displayLoc.Store(nil)
+	t.Cleanup(func() { displayLoc.Store(oldLoc) })
+	cacheTopBarStr = ""
+
+	status := map[string]string{
+		"connected": "1", "sysmode": "LTE", "ca_mode": "LTE", "ca_active": "0",
+		"carrier_count": "1", "carrier_1": "LTE|B3|100",
+	}
+	publishMT5700MStatus(status)
+	bounds := image.Rect(0, 0, PCAT2_LCD_WIDTH, PCAT2_TOP_BAR_HEIGHT)
+	single, aggregated, reverted := image.NewRGBA(bounds), image.NewRGBA(bounds), image.NewRGBA(bounds)
+	if !renderTopBar(single) {
+		t.Fatal("failed to draw the single-carrier top bar")
+	}
+	status["ca_mode"], status["ca_active"] = "LTE-CA", "1"
+	status["carrier_count"], status["carrier_2"] = "2", "LTE|B7|200"
+	publishMT5700MStatus(status)
+	if !renderTopBar(aggregated) || bytes.Equal(single.Pix, aggregated.Pix) {
+		t.Fatal("the top bar did not draw the LTE aggregation label")
+	}
+
+	status["ca_mode"], status["ca_active"], status["carrier_count"] = "LTE", "0", "1"
+	delete(status, "carrier_2")
+	publishMT5700MStatus(status)
+	if !renderTopBar(reverted) || !bytes.Equal(single.Pix, reverted.Pix) {
+		t.Fatal("the single-carrier label did not return after aggregation ended")
+	}
 }
 
 func TestMT5700MTopBarSignal(t *testing.T) {

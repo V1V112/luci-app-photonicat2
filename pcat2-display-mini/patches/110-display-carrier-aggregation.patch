@@ -1,0 +1,54 @@
+--- a/main.go
++++ b/main.go
+@@ -914,7 +914,8 @@
+ 	})
+ 	if useMT5700M() {
+ 		startPageSensitiveCollector(func() time.Duration { return mt5700mSignalInterval }, nil, nil, collectMT5700MLocalData)
+-		startPageSensitiveCollector(func() time.Duration { return 2 * time.Minute }, nil, nil, collectMT5700MStatus)
++		startPageSensitiveCollector(func() time.Duration { return mt5700mRadioInterval }, nil, nil, collectMT5700MRadio)
++		startPageSensitiveCollector(func() time.Duration { return mt5700mStatusInterval }, nil, nil, collectMT5700MStatus)
+ 	} else {
+ 		startPageSensitiveCollector(currentPage0Interval, page0Reschedule[2], nil, getInfoFromPcatWeb)
+ 	}
+--- a/draw.go
++++ b/draw.go
+@@ -2423,8 +2423,15 @@
+ 	}
+ 	signalStrength := 43
+ 	signalUnavailable := false
++	cellLabel := ""
+ 	if isCellular(networkStr) {
++		if networkStr != "c" {
++			cellLabel = networkStr
++		}
+ 		if useMT5700M() {
++			if label, ok := globalData.Load("MT5700MCellLabel"); ok {
++				cellLabel, _ = label.(string)
++			}
+ 			if reading := currentMT5700MSignal(); reading != nil {
+ 				signalStrength = reading.bars * 25
+ 			} else {
+@@ -2442,7 +2449,7 @@
+ 	}
+ 	// configVersion joins the key for the same reason as the footer: a theme
+ 	// change must repaint now, not whenever the clock minute happens to roll.
+-	magicStr := timeStr + " " + signalKey + " " + networkStr + " " +
++	magicStr := timeStr + " " + signalKey + " " + networkStr + " " + cellLabel + " " +
+ 		strconv.Itoa(int(battSOC)) + " " + strconv.FormatBool(battChargingStatus) + " " +
+ 		strconv.Itoa(configVersion)
+ 
+@@ -2497,9 +2504,12 @@
+ 		} else {
+ 			drawSignalStrength(frame, signalX, y0, float64(signalStrength)/100)
+ 		}
+-		if networkStr != "c" {
+-			drawText(frame, networkStr, generationX, generationY, faceTiny, PCAT_WHITE, false)
++		if len(cellLabel) > 1 && fiveGonTop {
++			generationX, generationY = x0+71, y0-10
+ 		}
++		if cellLabel != "" {
++			drawText(frame, cellLabel, generationX, generationY, faceTiny, PCAT_WHITE, false)
++		}
+ 	}else if networkStr == "u"{
+ 		nolink, _, _, err := loadImage(assetsPrefix+"/assets/svg/nolink.svg")
+ 		if err != nil {
