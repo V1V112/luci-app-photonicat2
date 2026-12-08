@@ -28,8 +28,6 @@ apk add --allow-untrusted ./pcat-manager-*.apk ./pcat2-display-mini-*.apk ./luci
 
 「设备控制」标签页显示主板温度、风扇转速和档位。首次应用风扇设置前沿用设备原有的温控。应用后由电源管理服务执行自动调速或手动档位，高温和温度读数缺失时使用最高档。已接管风扇时，停止服务会将风扇设为最高档。风扇已经绑定内核温控时，页面提供状态查看。
 
-配套 PMU 驱动提供 `fan_pwm_percent` 时，手动模式可设置 0–100% 的 PWM 占空比，步进为 1%。转速继续以实测 RPM 显示。原版驱动使用原来的档位控制。
-
 ## 副屏设置
 
 - 亮度上限控制亮屏时的背光。最低亮度是变暗后的背光，设为 0 可熄屏。
@@ -40,7 +38,5 @@ apk add --allow-untrusted ./pcat-manager-*.apk ./pcat2-display-mini-*.apk ./luci
 ## 构建
 
 将 `pcat-manager/`、`pcat2-display-mini/`、`luci-app-photonicat2/` 作为三个包目录加入 OpenWrt/ImmortalWrt 构建树。三个包共用仓库提交，在固件中只为光影猫二代提供。
-
-若要启用 1% PWM 调速，在所用的 ImmortalWrt 固件源码根目录应用 `kernel/001-photonicat-pm-pwm-percent.patch`（`patch -p1`），并用该固件的内核一起构建 `kmod-photonicat-pm`。该模块需与设备运行的内核匹配。
 
 GitHub Actions 使用 ImmortalWrt rockchip/armv8 SDK 构建 opkg 和 apk 包。手动运行时默认发布，标签由 `luci-app-photonicat2/Makefile` 的 `PKG_VERSION` 自动生成。取消勾选 `publish` 可只构建测试产物。推送与 `PKG_VERSION` 匹配的版本标签也会触发发布。
