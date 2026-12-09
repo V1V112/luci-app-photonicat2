@@ -1,14 +1,14 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-photonicat2
-PKG_VERSION:=1.3.6
-PKG_RELEASE:=2
+PKG_VERSION:=1.3.7
+PKG_RELEASE:=1
 
 LUCI_TITLE:=光影猫二代设备管理
 PHOTONICAT2_RUNTIME_DEPS:=luci-base lua libubus-lua libuci-lua luci-lib-jsonc luci-lib-nixio curl pcat-manager pcat2-display-mini
 LUCI_PKGARCH:=$(ARCH_PACKAGES)
 # Match the companion revisions that implement the bundled features.
-LUCI_EXTRA_DEPENDS:=pcat-manager (>=2026.11.17~a482b941-r8), pcat2-display-mini (>=2026.11.04~a13b0fa0-r13)
+LUCI_EXTRA_DEPENDS:=pcat-manager (>=2026.11.17~a482b941-r8), pcat2-display-mini (>=2026.11.04~a13b0fa0-r14)
 
 # The generic armv8 SDK also builds packages for the opkg-era firmware.
 # Firmware builds retain the exact device selector. The packaged

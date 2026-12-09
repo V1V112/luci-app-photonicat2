@@ -63,7 +63,9 @@ func TestManagedDisplayBacklightScale(t *testing.T) {
 		percent int
 		raw     string
 	}{
-		{100, "1666"}, {75, "1250"}, {50, "833"}, {25, "417"}, {10, "167"}, {0, "0"},
+		// Logical 0 keeps the PWM enabled at its lowest step: a raw 0
+		// disables the PWM and this board's inverted backlight turns on.
+		{100, "1666"}, {75, "1250"}, {50, "833"}, {25, "417"}, {10, "167"}, {0, "1"},
 	} {
 		setBacklight(sample.percent)
 		if got := utilCovReadFile(t, path); got != sample.raw {

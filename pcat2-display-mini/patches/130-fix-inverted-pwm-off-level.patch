@@ -1,0 +1,195 @@
+--- a/utils.go
++++ b/utils.go
+@@ -258,6 +258,63 @@
+ 		return a
+ 	}
+ 	return b
++}
++
++// The mini display backlight is a pwm-backlight with inverted polarity
++// (rk3576-photonicat2.dts: PWM_POLARITY_INVERTED) whose power-supply is a
++// regulator-always-on rail. The LED driver lights the panel while the PWM
++// output is low.
++//
++// A raw brightness of 0 makes pwm-backlight *disable* the PWM: it assumes the
++// supply switch cuts the rail, which this board cannot do. A disabled Rockchip
++// PWM idles low, i.e. at the active level, so a raw 0 drives the panel to full
++// brightness while the daemon records "off" and stops repainting it. That is
++// the idle backlight bug: the screen stayed bright and frozen.
++//
++// Keep the PWM enabled at the smallest non-zero level instead. With the
++// kernel's CIE1931 default table it maps to zero hardware ticks (2ns of a 25us
++// period), so the panel is dark, and an enabled PWM with zero duty idles at
++// the inactive (high) level.
++func backlightOffLevel() int64 {
++	if backlightHardwareMax() <= 1 {
++		// A one-step backlight has no level that still enables the PWM.
++		return 0
++	}
++	return 1
++}
++
++// backlightRawLevel maps a logical percentage onto the sysfs level. A logical
++// 0 uses the PWM-preserving dark level above, never a raw 0.
++func backlightRawLevel(brightness int) int64 {
++	if brightness <= 0 {
++		return backlightOffLevel()
++	}
++	return (int64(brightness)*int64(backlightHardwareMax()) + 50) / 100
++}
++
++// backlightRaw reads the level the driver currently holds.
++func backlightRaw() (int64, bool) {
++	raw, err := os.ReadFile(utilCovBacklightPath)
++	if err != nil {
++		return 0, false
++	}
++	level, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 32)
++	if err != nil {
++		return 0, false
++	}
++	return level, true
++}
++
++// backlightOffSettled reports whether a panel that should be dark still holds
++// the PWM-preserving off level. A raw 0 (external writer, driver reset on
++// resume) would have left the panel at full brightness, so the idle pass has
++// to re-assert the dark level instead of trusting lastLogical alone.
++func backlightOffSettled() bool {
++	raw, ok := backlightRaw()
++	if !ok {
++		return true // unreadable: the write path stays the source of truth
++	}
++	return raw == backlightOffLevel()
+ }
+ 
+ func setBacklight(brightness int) {
+@@ -271,7 +328,7 @@
+ 	configMutex.RUnlock()
+ 	brightness = min(effectiveMaxBrightness, max(minBrightness, brightness))
+ 
+-	if brightness == lastLogical {
++	if brightness == lastLogical && (brightness != 0 || backlightOffSettled()) {
+ 		return
+ 	}
+ 	// cancel any pending off-timer if we're going to >0
+@@ -281,7 +338,7 @@
+ 	}
+ 
+ 	// OpenWrt exposes PWM levels in sysfs; the display uses percentages.
+-	phys := (int64(brightness)*int64(backlightHardwareMax()) + 50) / 100
++	phys := backlightRawLevel(brightness)
+ 
+ 	// perform the write
+ 	if err := os.WriteFile(utilCovBacklightPath, []byte(strconv.FormatInt(phys, 10)), 0644); err != nil {
+@@ -293,15 +350,22 @@
+ 	// if we just handled a logical “0”, confirm the real off after
+ 	// ZERO_BACKLIGHT_DELAY s (guards against a transient 0 during transitions)
+ 	if brightness == 0 {
++		// Re-arming after a healed raw 0 must not leave the previous
++		// confirmation timer running.
++		if offTimer != nil {
++			offTimer.Stop()
++		}
+ 		offTimer = time.AfterFunc(ZERO_BACKLIGHT_DELAY, func() {
+ 			mu.Lock()
+ 			defer mu.Unlock()
+ 			if lastLogical == 0 {
+-				// still supposed to be off, so write 0 now
+-				if err := os.WriteFile(utilCovBacklightPath, []byte("0"), 0644); err != nil {
++				// still supposed to be off; keep the PWM enabled so the
++				// panel stays dark instead of jumping to full brightness
++				phys := backlightRawLevel(0)
++				if err := os.WriteFile(utilCovBacklightPath, []byte(strconv.FormatInt(phys, 10)), 0644); err != nil {
+ 					log.Printf("backlight final-off error: %v", err)
+ 				} else {
+-					log.Println("→ physical backlight OFF")
++					log.Printf("→ physical backlight OFF (level %d)", phys)
+ 				}
+ 			}
+ 		})
+--- a/utilsCov_test.go
++++ b/utilsCov_test.go
+@@ -136,8 +136,10 @@
+ 	mu.Unlock()
+ 
+ 	setBacklight(0)
+-	if got := utilCovReadFile(t, p); got != "0" {
+-		t.Errorf("brightness = %q, want \"0\"", got)
++	// Logical 0 must keep the PWM enabled: a raw 0 disables it and this
++	// board's inverted-polarity backlight then turns fully on.
++	if got := utilCovReadFile(t, p); got != "1" {
++		t.Errorf("brightness = %q, want \"1\" (PWM kept enabled)", got)
+ 	}
+ 	mu.Lock()
+ 	armed := offTimer != nil
+@@ -159,6 +161,69 @@
+ 	}
+ }
+ 
++// A raw 0 disables the PWM, and with the inverted-polarity backlight that
++// means full brightness. The dark state must use the lowest non-zero level,
++// and re-assert it when something left a raw 0 behind.
++func TestUtilCovSetBacklightOffKeepsPwmEnabled(t *testing.T) {
++	p := utilCovSetBacklightFile(t, "0")
++	utilCovSaveBacklightState(t)
++	utilCovSaveCfg(t)
++	cfg.ScreenMinBrightness = 0
++	cfg.ScreenMaxBrightness = 100
++
++	mu.Lock()
++	lastLogical = -1
++	offTimer = nil
++	mu.Unlock()
++
++	setBacklight(0)
++	if got := utilCovReadFile(t, p); got != "1" {
++		t.Errorf("logical 0 wrote %q, want \"1\"", got)
++	}
++
++	// An external raw 0 drives the panel to full brightness; the next idle
++	// pass must heal it rather than trust lastLogical.
++	if err := os.WriteFile(p, []byte("0"), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	setBacklight(0)
++	if got := utilCovReadFile(t, p); got != "1" {
++		t.Errorf("raw 0 was not healed: brightness = %q, want \"1\"", got)
++	}
++
++	// A one-step backlight cannot keep the PWM enabled; fall back to 0.
++	if err := os.WriteFile(filepath.Join(filepath.Dir(p), "max_brightness"), []byte("1\n"), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	if got := backlightOffLevel(); got != 0 {
++		t.Errorf("single-step backlight off level = %d, want 0", got)
++	}
++}
++
++// The dark level is the lowest step of whatever scale the driver exposes.
++func TestUtilCovBacklightRawLevel(t *testing.T) {
++	dir := t.TempDir()
++	p := filepath.Join(dir, "brightness")
++	if err := os.WriteFile(p, []byte("0"), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(dir, "max_brightness"), []byte("1666\n"), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	saved := utilCovBacklightPath
++	utilCovBacklightPath = p
++	t.Cleanup(func() { utilCovBacklightPath = saved })
++
++	for _, sample := range []struct {
++		percent int
++		raw     int64
++	}{{0, 1}, {1, 17}, {50, 833}, {100, 1666}, {-5, 1}} {
++		if got := backlightRawLevel(sample.percent); got != sample.raw {
++			t.Errorf("backlightRawLevel(%d) = %d, want %d", sample.percent, got, sample.raw)
++		}
++	}
++}
++
+ // A failed write must leave the last applied level intact so the dimmer can retry.
+ func TestUtilCovSetBacklightWriteFailureIsNonFatal(t *testing.T) {
+ 	utilCovSaveBacklightState(t)
