@@ -48,6 +48,7 @@ expected=(
   'PCAT2_PING_SITE1=ping_site1-test' 'PCAT2_PING_TYPE1=ping_type1-test'
   'PCAT2_COLOR_THEME=color_theme-test' 'PCAT2_WAKE_ON_MOVEMENT=1'
   'PCAT2_DIMMER_TIME_ON_BATTERY=8' 'PCAT2_DIMMER_TIME_ON_DC=25'
+  'PCAT2_IDLE_REFRESH_SECONDS=idle_refresh-test'
 )
 [[ "${expected[*]}" == "${environment[*]}" ]]
 selected_movement_wake=0

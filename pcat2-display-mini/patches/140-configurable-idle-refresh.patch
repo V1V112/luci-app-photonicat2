@@ -1,0 +1,96 @@
+--- a/main.go
++++ b/main.go
+@@ -675,19 +675,25 @@
+ // currentPingInterval returns 1s (1 Hz) when the screen is awake and the
+ // current page shows ping metrics; otherwise 1 minute (idle or other pages).
+ func currentPingInterval() time.Duration {
+-	if idleState != STATE_IDLE && pageShowsPing(currPageIdx) {
+-		return INTERVAL_PING_ACTIVE
++	if idleState != STATE_IDLE {
++		if pageShowsPing(currPageIdx) {
++			return INTERVAL_PING_ACTIVE
++		}
++		return INTERVAL_PING_IDLE
+ 	}
+-	return INTERVAL_PING_IDLE
++	return managedIdleInterval(pageShowsPing(currPageIdx), INTERVAL_PING_IDLE)
+ }
+ 
+ // currentLinuxInterval returns 500ms (2 Hz) when the screen is awake and the
+ // current page shows cpu_bars; otherwise 1 minute.
+ func currentLinuxInterval() time.Duration {
+-	if idleState != STATE_IDLE && pageShowsCpuBars(currPageIdx) {
+-		return INTERVAL_LINUX_ACTIVE
++	if idleState != STATE_IDLE {
++		if pageShowsCpuBars(currPageIdx) {
++			return INTERVAL_LINUX_ACTIVE
++		}
++		return INTERVAL_LINUX_IDLE
+ 	}
+-	return INTERVAL_LINUX_IDLE
++	return managedIdleInterval(pageShowsCpuBars(currPageIdx), INTERVAL_LINUX_IDLE)
+ }
+ 
+ // currentPage0Interval returns 500ms (2 Hz) when the screen is awake and page 0
+@@ -696,10 +702,13 @@
+ // speed) share this cadence. currPageIdx spans cfg pages then SMS pages, so
+ // index 0 is unambiguously cfg page 0 (SMS pages have index >= cfgNumPages).
+ func currentPage0Interval() time.Duration {
+-	if idleState != STATE_IDLE && currPageIdx == 0 {
+-		return INTERVAL_PAGE0_ACTIVE
++	if idleState != STATE_IDLE {
++		if currPageIdx == 0 {
++			return INTERVAL_PAGE0_ACTIVE
++		}
++		return INTERVAL_PAGE0_IDLE
+ 	}
+-	return INTERVAL_PAGE0_IDLE
++	return managedIdleInterval(currPageIdx == 0, INTERVAL_PAGE0_IDLE)
+ }
+ 
+ // currentLinkInterval is 2s while the screen is awake (any page) so cable
+@@ -708,7 +717,7 @@
+ 	if idleState != STATE_IDLE {
+ 		return INTERVAL_LINK_ACTIVE
+ 	}
+-	return INTERVAL_LINK_IDLE
++	return managedIdleInterval(true, INTERVAL_LINK_IDLE)
+ }
+ 
+ // isPage0 reports whether the given combined page index is cfg page 0.
+@@ -1523,6 +1532,8 @@
+ 				topBarInterval := time.Minute
+ 				if idleState != STATE_IDLE {
+ 					topBarInterval = 500 * time.Millisecond
++				} else {
++					topBarInterval = managedIdleInterval(true, topBarInterval)
+ 				}
+ 				if forceTopBarRedraw || time.Since(lastTopBarRefresh) >= topBarInterval {
+ 					forceTopBarRedraw = false
+@@ -1593,6 +1604,10 @@
+ 				baseSleep := time.Second / time.Duration(effectiveFPS)
+ 				if idleStatic {
+ 					baseSleep = baseSleep * time.Duration(idleMultiplier) // 1 FPS * 10 = 0.1 FPS
++					// At a visible minimum brightness a shorter configured idle
++					// interval also speeds up the render poll. A zero minimum
++					// brightness is still handled by the displayAsleep branch above.
++					baseSleep = min(baseSleep, managedIdleInterval(true, baseSleep))
+ 				}
+ 				if delta := (baseSleep - time.Since(start)); delta > 0 {
+ 					sleepDuration := time.Duration(float64(delta) * 0.99)
+--- a/gpsPage.go
++++ b/gpsPage.go
+@@ -101,10 +101,11 @@
+ // currentGpsInterval: 1 s while awake on the GPS page (live speed/heading),
+ // otherwise 30 s — enough to track the web toggle and fix state cheaply.
+ func currentGpsInterval() time.Duration {
+-	if idleState != STATE_IDLE && gpsPageShown && currPageIdx == templatePageCount()-1 {
++	onGpsPage := gpsPageShown && currPageIdx == templatePageCount()-1
++	if idleState != STATE_IDLE && onGpsPage {
+ 		return 1 * time.Second
+ 	}
+-	return 30 * time.Second
++	return managedIdleInterval(onGpsPage, 30*time.Second)
+ }
+ 
+ func signalGpsReschedule() {

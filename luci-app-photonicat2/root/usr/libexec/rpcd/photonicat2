@@ -1,7 +1,7 @@
 #!/usr/bin/lua
 
 if arg[1] == 'list' then
-	print([[{"status":{},"service":{"name":"","action":""},"charge_limit":{"limit":0},"display_settings":{"brightness":"","sms":"","batterySeconds":"","dcSeconds":"","minBrightness":"","smsLimit":"","pingSite0":"","pingType0":"","pingSite1":"","pingType1":"","theme":"","movementWake":true},"next_page":{},"display_preview":{},"power_status":{},"power_policy":{"mode":"","delay":0,"events":""},"device_controls":{"led":"","beeper":""},"fan_settings":{"mode":"","level":0}}]])
+	print([[{"status":{},"service":{"name":"","action":""},"charge_limit":{"limit":0},"display_settings":{"brightness":"","sms":"","batterySeconds":"","dcSeconds":"","minBrightness":"","smsLimit":"","pingSite0":"","pingType0":"","pingSite1":"","pingType1":"","theme":"","movementWake":true,"idleRefresh":""},"next_page":{},"display_preview":{},"power_status":{},"power_policy":{"mode":"","delay":0,"events":""},"device_controls":{"led":"","beeper":""},"fan_settings":{"mode":"","level":0}}]])
 	return
 end
 
@@ -155,12 +155,14 @@ local function status(_, cursor, conn)
 		sms = cursor:get(services.display, 'main', 'show_sms') or '',
 		batterySeconds = cursor:get(services.display, 'main', 'dimmer_time_on_battery') or '',
 		dcSeconds = cursor:get(services.display, 'main', 'dimmer_time_on_dc') or '',
+		idleRefresh = cursor:get(services.display, 'main', 'idle_refresh_seconds') or '',
 		backlight = readBacklight('actual_brightness') or readBacklight('brightness'),
 		backlightMax = readBacklight('max_brightness')
 	}
 	local settingsVersion = managedSettingsVersion()
 	display.managedSettings = settingsVersion >= 2
 	display.movementWakeSupported = settingsVersion >= 3
+	display.idleRefreshSupported = settingsVersion >= 4
 	display.movementWake = not disabledValues[cursor:get(services.display, 'main', 'movement_wake')]
 	for _, setting in ipairs(advancedOptions) do
 		display[setting.field] = cursor:get(services.display, 'main', setting.option) or ''
@@ -274,6 +276,7 @@ local function setDisplaySettings(data, cursor, conn)
 		return failure('invalid_min_brightness')
 	end
 	if not validOptionalInteger(data.smsLimit, 1, 100) then return failure('invalid_sms_limit') end
+	if not validOptionalInteger(data.idleRefresh, 1, 3600) then return failure('invalid_idle_refresh') end
 	if not validPingSite(data.pingSite0) or not validPingSite(data.pingSite1) or
 		not validChoice(data.pingType0, pingModes) or not validChoice(data.pingType1, pingModes) then
 		return failure('invalid_ping')
@@ -283,6 +286,9 @@ local function setDisplaySettings(data, cursor, conn)
 	if movementWake ~= nil and type(movementWake) ~= 'boolean' then return failure('invalid_movement_wake') end
 	local settingsVersion = managedSettingsVersion()
 	if movementWake ~= nil and settingsVersion < 3 then return failure('display_update_required') end
+	if data.idleRefresh and data.idleRefresh ~= '' and settingsVersion < 4 then
+		return failure('display_update_required')
+	end
 	if settingsVersion < 2 then
 		for _, setting in ipairs(advancedOptions) do
 			if data[setting.field] and data[setting.field] ~= '' then return failure('display_update_required') end
@@ -309,6 +315,9 @@ local function setDisplaySettings(data, cursor, conn)
 	end
 	if movementWake ~= nil and not saveOption('movement_wake', movementWake and '1' or '0') then
 		return failure('config_failed', name .. ' movement_wake')
+	end
+	if settingsVersion >= 4 and not saveOption('idle_refresh_seconds', data.idleRefresh) then
+		return failure('config_failed', name .. ' idle_refresh_seconds')
 	end
 	if not cursor:commit(name) then return failure('config_failed', name .. ' display settings') end
 	local isRunning = running(conn, name)

@@ -10,7 +10,7 @@ var service = rpc.declare({ object: 'photonicat2', method: 'service', params: ['
 var chargeLimit = rpc.declare({ object: 'photonicat2', method: 'charge_limit', params: ['limit'], reject: true });
 var fanSettings = rpc.declare({ object: 'photonicat2', method: 'fan_settings', params: ['mode', 'level'], reject: true });
 var displaySettings = rpc.declare({ object: 'photonicat2', method: 'display_settings', params: ['brightness', 'sms', 'batterySeconds', 'dcSeconds',
-	'minBrightness', 'smsLimit', 'pingSite0', 'pingType0', 'pingSite1', 'pingType1', 'theme', 'movementWake'], reject: true });
+	'minBrightness', 'smsLimit', 'pingSite0', 'pingType0', 'pingSite1', 'pingType1', 'theme', 'movementWake', 'idleRefresh'], reject: true });
 var nextPage = rpc.declare({ object: 'photonicat2', method: 'next_page', reject: true });
 var preview = rpc.declare({ object: 'photonicat2', method: 'display_preview', reject: true });
 var maxDimmerSeconds = 2147483647;
@@ -18,6 +18,7 @@ var maxDimmerSeconds = 2147483647;
 var errors = {
 	invalid_limit: _('充电上限应为 50–100 的整数。'),
 	invalid_min_brightness: _('最低亮度应为 0–100 的整数，且不能超过亮度上限。'),
+	invalid_idle_refresh: _('最低亮度刷新间隔应为 1–3600 秒的整数。'),
 	invalid_sms_limit: _('短信条数应为 1–100 的整数。'),
 	invalid_ping: _('探测目标不能包含空格，长度应在 255 字符以内。'),
 	invalid_theme: _('无效的副屏配色。'),
@@ -119,6 +120,10 @@ return view.extend({
 		var movementWakeRow = row(_('移动唤醒'), movementWake, movementWake.id);
 		movementWakeRow.hidden = true;
 		var minBrightness = entry('pcat2-min-brightness', 0, 100);
+		var idleRefresh = entry('pcat2-idle-refresh', 1, 3600);
+		var idleRefreshRow = row(_('最低亮度刷新间隔（秒）'), idleRefresh, idleRefresh.id);
+		idleRefreshRow.hidden = true;
+		idleRefresh.placeholder = '60';
 		var smsLimit = entry('pcat2-sms-limit', 1, 100);
 		var inherited = _('使用副屏原配置');
 		var modes = [['', inherited], ['icmp', 'ICMP'], ['tcp', 'TCP'], ['http', 'HTTP'], ['https', 'HTTPS']];
@@ -171,6 +176,7 @@ return view.extend({
 			input.addEventListener('change', function() { edited.display = true; });
 		});
 		sms.addEventListener('change', function() { edited.display = true; });
+		idleRefresh.addEventListener('input', function() { edited.display = true; });
 		movementWake.addEventListener('change', function() { edited.display = true; });
 
 		function canSetFan(report) {
@@ -190,6 +196,8 @@ return view.extend({
 			});
 			movementWakeRow.hidden = !state || !state.display.movementWakeSupported;
 			movementWake.disabled = movementWakeRow.hidden || busy || !editable;
+			idleRefreshRow.hidden = !state || !state.display.idleRefreshSupported;
+			idleRefresh.disabled = idleRefreshRow.hidden || busy || !editable;
 			updateRequired.hidden = !state || state.display.managedSettings === true;
 			previewButton.disabled = busy || previewPending || !state || !state.display.running;
 			if (state && state.display.running === false) {
@@ -276,6 +284,7 @@ return view.extend({
 					brightness.value = report.display.brightness || '';
 					sms.value = report.display.sms || '';
 					movementWake.checked = report.display.movementWake === true;
+					idleRefresh.value = report.display.idleRefresh || '';
 					batterySeconds.value = report.display.batterySeconds || '';
 					dcSeconds.value = report.display.dcSeconds || '';
 					Object.keys(advanced).forEach(function(name) {
@@ -369,6 +378,10 @@ return view.extend({
 					pingSite0.value.trim(), pingType0.value, pingSite1.value.trim(), pingType1.value, theme.value);
 			}
 			if (state.display.movementWakeSupported) values.push(movementWake.checked);
+			if (state.display.idleRefreshSupported) {
+				if (invalidNumber(idleRefresh, 1, 3600)) throw new Error(errors.invalid_idle_refresh);
+				values.push(idleRefresh.value);
+			}
 			return displaySettings.apply(null, values);
 		}, _('副屏设置已保存。'), 'display');
 		var pageButton = button(_('下一页'), function(report) { return report.display.running; }, nextPage, _('已发送翻页指令。'));
@@ -415,6 +428,7 @@ return view.extend({
 				row(_('副屏蜂窝信号'), cellularSignal),
 				row(_('亮度上限（%）'), brightness, brightness.id),
 				row(_('最低亮度（%）'), minBrightness, minBrightness.id),
+				idleRefreshRow,
 				row(_('电池供电亮屏时间（秒）'), batterySeconds, batterySeconds.id),
 				row(_('外接电源亮屏时间（秒）'), dcSeconds, dcSeconds.id),
 				movementWakeRow,
@@ -426,7 +440,7 @@ return view.extend({
 				row(_('操作'), [displayButton, ' ', pageButton]),
 				updateRequired,
 				row(_('副屏预览'), [previewButton, ' ', previewNotice, E('div', {}, previewImage)]),
-				E('p', { 'class': 'cbi-value-description' }, _('计时从最后一次按键或唤醒开始，到时后背光逐渐降到最低亮度。保存设置会重启正在运行的副屏。'))
+				E('p', { 'class': 'cbi-value-description' }, _('计时从最后一次按键或唤醒开始，到时后背光逐渐降到最低亮度。最低亮度为 0 时熄屏并停止刷新；大于 0 时按“最低亮度刷新间隔”更新，留空为 60 秒。保存设置会重启正在运行的副屏。'))
 			])
 		]);
 		var page = E('div', { 'class': 'cbi-map' }, [

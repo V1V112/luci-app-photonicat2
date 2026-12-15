@@ -5,7 +5,7 @@ local config = { [manager] = { enabled = '0' }, [display] = { enabled = '1' } }
 local running = { [manager] = false, [display] = true }
 local lockMode, serviceStatus, pmuUp, displayUp = 'ok', true, true, true
 local restarts, logs = 0, {}
-local managedSettingsVersion, hasDimmerStatus = 3, true
+local managedSettingsVersion, hasDimmerStatus = 4, true
 local cellularSignal
 local previewFrame = '\137PNG\r\n\26\nIEND\174B\096\130'
 local power = { ['battery-voltage'] = 8390, ['charge-percentage'] = 10000 }
@@ -279,6 +279,23 @@ assert(config[display].movement_wake == '0')
 assert(invoke('display_settings', { brightness = '70', sms = '1', movementWake = 'off' }).error == 'invalid_movement_wake')
 assert(invoke('display_settings', { brightness = '70', sms = '1', movementWake = true }).ok)
 assert(config[display].movement_wake == '1' and invoke('status').display.movementWake)
+
+assert(invoke('status').display.idleRefreshSupported and invoke('status').display.idleRefresh == '')
+assert(invoke('display_settings', { brightness = '70', sms = '1', idleRefresh = '30' }).ok)
+assert(config[display].idle_refresh_seconds == '30' and invoke('status').display.idleRefresh == '30')
+assert(invoke('display_settings', { brightness = '70', sms = '1', idleRefresh = '0' }).error == 'invalid_idle_refresh')
+assert(invoke('display_settings', { brightness = '70', sms = '1', idleRefresh = '3601' }).error == 'invalid_idle_refresh')
+assert(invoke('display_settings', { brightness = '70', sms = '1', idleRefresh = '1.5' }).error == 'invalid_idle_refresh')
+assert(config[display].idle_refresh_seconds == '30')
+assert(invoke('display_settings', { brightness = '70', sms = '1', idleRefresh = '' }).ok)
+assert(not config[display].idle_refresh_seconds)
+
+managedSettingsVersion = 3
+status = invoke('status')
+assert(status.display.managedSettings and not status.display.idleRefreshSupported and status.display.movementWakeSupported)
+assert(invoke('display_settings', { brightness = '70', sms = '1', idleRefresh = '15' }).error == 'display_update_required')
+assert(not config[display].idle_refresh_seconds)
+assert(invoke('display_settings', { brightness = '70', sms = '1', minBrightness = '10' }).ok)
 
 managedSettingsVersion = 2
 status = invoke('status')
